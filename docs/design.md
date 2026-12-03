@@ -11,7 +11,7 @@
 ## 1. 背景と範囲
 このデモは、このリポジトリ自身の課題を、起票から CI/CD と報告まで回す（[判断 1](knowledge/decisions/1.md)）。使うのは持ち主 1 人で、推論は持ち主の claude.ai のサブスクリプションで行う（[判断 2](knowledge/decisions/2.md)）。リポジトリは GitHub の組織 gekko-15 の公開リポジトリである（[判断 13](knowledge/decisions/13.md)）。
 
-この設計は、AWS の東京リージョンを前提にする。設計が頼る AgentCore と GitHub の機能のうち、9 件をまだ確かめていない（[未確認の事項](knowledge/unknowns.md)）。
+この設計は、AWS の東京リージョンを前提にする。設計が頼る AgentCore と GitHub の機能のうち、10 件をまだ確かめていない（[未確認の事項](knowledge/unknowns.md)）。
 
 ## 2. 目標と非目標
 **目標:**
@@ -198,7 +198,7 @@ AI が受け取るトークンは、宛先がツール用 Gateway に限られ�
 新規に作るので、移行はない。作る順番は、未確認の事項を確かめる計画（[work/plan.md](../work/plan.md)）の結果を見て決める。
 
 ## 10. 未決事項
-- **実装の間に:** 未確認の 9 件（[一覧](knowledge/unknowns.md)）。課題の機微な欄に何を入れるか（[要件定義 7](requirements.md#7-未決事項)）。
+- **実装の間に:** 未確認の 10 件（[一覧](knowledge/unknowns.md)）。課題の機微な欄に何を入れるか（[要件定義 7](requirements.md#7-未決事項)）。
 - **この設計の範囲外:** デモの見物人向けの導入の文書と、Markdown を HTML にしてデモサイトに載せる仕組み（[判断 17](knowledge/decisions/17.md)）。
 
 ## 付録. 要件との対応
