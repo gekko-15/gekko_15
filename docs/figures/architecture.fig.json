@@ -1,7 +1,7 @@
 {
   "kind": "grid",
   "title": "構成と、認証情報の置き場所",
-  "desc": "AI エージェントは推論のトークンだけを持ち、ツール用 Gateway を通してだけ外を呼ぶ。人間と GitHub App の認証情報は、ツール用 Gateway と中継、承認・マージサービスだけが持ち、AI の通る経路には現れない。マージは、人間の署名を確かめた承認・マージサービスだけが行う。CI の結果は、2LO で呼ぶ API が、要る項目だけを返す。",
+  "desc": "AI エージェントは推論のトークンだけを持ち、ツール用 Gateway を通してだけ外を呼ぶ。人間と GitHub App の認証情報は、ツール用 Gateway と中継、承認・マージサービスだけが持ち、AI の通る経路には現れない。マージと、マージの後のパイプラインの開始は、人間の署名を確かめた承認・マージサービスだけが行う。CI の結果は、2LO で呼ぶ API が、要る項目だけを返す。",
   "nodes": [
     {
       "id": "human",
@@ -62,8 +62,8 @@
     },
     {
       "id": "gw",
-      "row": 1,
-      "col": 2,
+      "row": 2,
+      "col": 1,
       "cls": "k2",
       "lines": [
         "ツール用 Gateway と中継",
@@ -73,7 +73,7 @@
     {
       "id": "pipeline",
       "row": 1,
-      "col": 3,
+      "col": 2,
       "lines": [
         "CodePipeline",
         "と CodeBuild"
@@ -82,7 +82,7 @@
     {
       "id": "tracker",
       "row": 2,
-      "col": 2,
+      "col": 0,
       "lines": [
         "課題管理 API",
         "機微な欄を伏せる"
@@ -91,7 +91,7 @@
     {
       "id": "ciapi",
       "row": 2,
-      "col": 3,
+      "col": 2,
       "cls": "k2",
       "lines": [
         "CI の結果の API",
@@ -142,13 +142,18 @@
     {
       "from": "gw",
       "to": "tracker",
-      "label": "読み書き（OBO）"
+      "label": "OBO"
     },
     {
       "from": "github",
       "to": "pipeline",
-      "label": "起動する",
+      "label": "PR のビルド",
       "dotted": true
+    },
+    {
+      "from": "approve",
+      "to": "pipeline",
+      "label": "マージの後に開始（IAM）"
     }
   ],
   "legend": [
@@ -161,5 +166,5 @@
       "name": "他者の認証情報を持つか、AI の主張を確かめる"
     }
   ],
-  "note": "実線は同期の呼び出し、点線は非同期の起動。GitHub の参照と PR の作成も、2LO でツール用 Gateway を通す。"
+  "note": "実線は同期の呼び出し、点線は非同期の起動。GitHub の参照と PR の作成も、2LO でツール用 Gateway を通す。main への push では、パイプラインを始めない。"
 }
