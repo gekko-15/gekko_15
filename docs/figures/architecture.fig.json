@@ -1,0 +1,165 @@
+{
+  "kind": "grid",
+  "title": "構成と、認証情報の置き場所",
+  "desc": "AI エージェントは推論のトークンだけを持ち、ツール用 Gateway を通してだけ外を呼ぶ。人間と GitHub App の認証情報は、ツール用 Gateway と中継、承認・マージサービスだけが持ち、AI の通る経路には現れない。マージは、人間の署名を確かめた承認・マージサービスだけが行う。CI の結果は、2LO で呼ぶ API が、要る項目だけを返す。",
+  "nodes": [
+    {
+      "id": "human",
+      "row": 0,
+      "col": 0,
+      "shape": "actor",
+      "lines": [
+        "人間（持ち主）",
+        "役割ごとのユーザー"
+      ]
+    },
+    {
+      "id": "bff",
+      "row": 0,
+      "col": 1,
+      "lines": [
+        "画面と BFF",
+        "人間のトークンを保管"
+      ]
+    },
+    {
+      "id": "approve",
+      "row": 0,
+      "col": 2,
+      "cls": "k2",
+      "lines": [
+        "承認・マージサービス",
+        "署名を確かめてマージ"
+      ]
+    },
+    {
+      "id": "github",
+      "row": 0,
+      "col": 3,
+      "lines": [
+        "GitHub",
+        "gekko-15/gekko_15"
+      ]
+    },
+    {
+      "id": "anthropic",
+      "row": 1,
+      "col": 0,
+      "lines": [
+        "Anthropic",
+        "推論"
+      ]
+    },
+    {
+      "id": "agents",
+      "row": 1,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "AI エージェント 4 つ",
+        "AgentCore Runtime"
+      ]
+    },
+    {
+      "id": "gw",
+      "row": 1,
+      "col": 2,
+      "cls": "k2",
+      "lines": [
+        "ツール用 Gateway と中継",
+        "認証を付け替える"
+      ]
+    },
+    {
+      "id": "pipeline",
+      "row": 1,
+      "col": 3,
+      "lines": [
+        "CodePipeline",
+        "と CodeBuild"
+      ]
+    },
+    {
+      "id": "tracker",
+      "row": 2,
+      "col": 2,
+      "lines": [
+        "課題管理 API",
+        "機微な欄を伏せる"
+      ]
+    },
+    {
+      "id": "ciapi",
+      "row": 2,
+      "col": 3,
+      "cls": "k2",
+      "lines": [
+        "CI の結果の API",
+        "要る項目だけ返す"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "human",
+      "to": "bff",
+      "label": "操作"
+    },
+    {
+      "from": "bff",
+      "to": "agents",
+      "label": "対話（AG-UI）"
+    },
+    {
+      "from": "bff",
+      "to": "approve",
+      "label": "署名"
+    },
+    {
+      "from": "approve",
+      "to": "github",
+      "label": "3LO"
+    },
+    {
+      "from": "agents",
+      "to": "anthropic",
+      "label": "推論"
+    },
+    {
+      "from": "agents",
+      "to": "gw"
+    },
+    {
+      "from": "gw",
+      "to": "ciapi",
+      "label": "2LO"
+    },
+    {
+      "from": "ciapi",
+      "to": "pipeline",
+      "label": "IAM"
+    },
+    {
+      "from": "gw",
+      "to": "tracker",
+      "label": "読み書き（OBO）"
+    },
+    {
+      "from": "github",
+      "to": "pipeline",
+      "label": "起動する",
+      "dotted": true
+    }
+  ],
+  "legend": [
+    {
+      "cls": "k1",
+      "name": "推論のトークンだけを持つ"
+    },
+    {
+      "cls": "k2",
+      "name": "他者の認証情報を持つか、AI の主張を確かめる"
+    }
+  ],
+  "note": "実線は同期の呼び出し、点線は非同期の起動。GitHub の参照と PR の作成も、2LO でツール用 Gateway を通す。"
+}

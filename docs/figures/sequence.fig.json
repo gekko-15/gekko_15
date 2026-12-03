@@ -1,0 +1,143 @@
+{
+  "kind": "sequence",
+  "title": "課題 1 件の処理の流れ（8 段）",
+  "desc": "起票から報告までの 8 段で、AI は、その実行のきっかけを作った人間の代理として動く。代理は、起票者、計画の承認者、マージの承認者と移る。人間の承認は承認・マージサービスだけが受け、署名を確かめてから流れを進める。マージは承認した SHA を指定して行う。",
+  "participants": [
+    {
+      "id": "human",
+      "name": "人間",
+      "sub": "役割ごとのユーザー"
+    },
+    {
+      "id": "approve",
+      "name": "承認・マージ",
+      "sub": "署名を確かめる",
+      "cls": "k2"
+    },
+    {
+      "id": "sfn",
+      "name": "Step Functions",
+      "sub": "流れの進行"
+    },
+    {
+      "id": "agents",
+      "name": "AI エージェント",
+      "sub": "4 つの Runtime",
+      "cls": "k1"
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "sub": "と CodeBuild"
+    }
+  ],
+  "items": [
+    {
+      "from": "human",
+      "to": "agents",
+      "label": "1 会話して下書きを作る"
+    },
+    {
+      "from": "human",
+      "to": "sfn",
+      "label": "起票する"
+    },
+    {
+      "from": "sfn",
+      "to": "agents",
+      "label": "2 計画を依頼する"
+    },
+    {
+      "note": {
+        "over": [
+          "agents"
+        ],
+        "text": "計画 AI は起票者の代理"
+      }
+    },
+    {
+      "from": "agents",
+      "to": "human",
+      "label": "計画とハッシュ",
+      "type": "return"
+    },
+    {
+      "from": "human",
+      "to": "approve",
+      "label": "3 計画のハッシュに署名"
+    },
+    {
+      "from": "approve",
+      "to": "sfn",
+      "label": "承認を記録して再開"
+    },
+    {
+      "from": "sfn",
+      "to": "agents",
+      "label": "4 実装を依頼する"
+    },
+    {
+      "note": {
+        "over": [
+          "agents"
+        ],
+        "text": "実装・レビューは計画の承認者の代理"
+      }
+    },
+    {
+      "from": "agents",
+      "to": "github",
+      "label": "5 コミットと PR（2LO）"
+    },
+    {
+      "from": "github",
+      "to": "sfn",
+      "label": "PR の CI の結果",
+      "type": "return"
+    },
+    {
+      "from": "sfn",
+      "to": "human",
+      "label": "マージの承認を求める"
+    },
+    {
+      "from": "human",
+      "to": "approve",
+      "label": "6 コミットの SHA に署名"
+    },
+    {
+      "from": "approve",
+      "to": "github",
+      "label": "SHA を指定してマージ（3LO）"
+    },
+    {
+      "note": {
+        "over": [
+          "agents",
+          "github"
+        ],
+        "text": "パイプラインはマージの承認者の代理"
+      }
+    },
+    {
+      "from": "github",
+      "to": "sfn",
+      "label": "7 デプロイと E2E の結果",
+      "type": "return"
+    },
+    {
+      "from": "sfn",
+      "to": "agents",
+      "label": "8 報告を依頼する"
+    },
+    {
+      "note": {
+        "over": [
+          "agents"
+        ],
+        "text": "報告 AI はマージの承認者の代理。主張を CI の結果と照合"
+      }
+    }
+  ],
+  "note": "実線は呼び出し、破線は戻り。番号は受け入れの流れの段。差し戻しと、コミットサービスは省いた。"
+}
