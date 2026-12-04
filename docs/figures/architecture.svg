@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 870 338" width="870" height="338" role="img" aria-labelledby="t d">
-<title id="t">構成と、認証情報の置き場所</title><desc id="d">AI エージェントは推論のトークンだけを持ち、ツール用 Gateway を通してだけ外を呼ぶ。人間と GitHub App の認証情報は、ツール用 Gateway と中継、承認・マージサービスだけが持ち、AI の通る経路には現れない。マージと、マージの後のパイプラインの開始は、人間の署名を確かめた承認・マージサービスだけが行う。CI の結果は、2LO で呼ぶ API が、要る項目だけを返す。</desc>
+<title id="t">構成と、認証情報の置き場所</title><desc id="d">AI エージェントは推論のトークンだけを持ち、ツール用 Gateway を通してだけ外を呼ぶ。人間と GitHub App の認証情報は、ツール用 Gateway と中継、承認・マージサービスだけが持ち、AI の通る経路には現れない。裏で動く AI は、承認・マージサービスが、預かった人間のリフレッシュトークンで取り直したトークンで起こす。マージと、マージの後のパイプラインの開始は、人間の署名を確かめた承認・マージサービスだけが行う。CI の結果は、2LO で呼ぶ API が、要る項目だけを返す。</desc>
 <style>
   svg { font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
   .bg { fill: #fcfcfb; } .ink { fill: #0b0b0b; } .ink2 { fill: #52514e; } .ink3 { fill: #898781; } .grid { stroke: #e1e0d9; stroke-width: 1; } .axis { stroke: #c3c2b7; stroke-width: 1; }

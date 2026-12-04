@@ -22,5 +22,5 @@
     { "from": "github", "to": "agents", "label": "5 結果を受けて報告する" },
     { "from": "agents", "to": "human", "label": "課題ごとの報告と照合", "type": "return" }
   ],
-  "note": "実線は呼び出し、破線は戻り。番号はリリースの流れの工程。画面、Step Functions、記録係は省いた。"
+  "note": "実線は呼び出し、破線は戻り。番号はリリースの流れの工程。画面、Step Functions、記録係、AI を起こす経路は省いた。"
 }
