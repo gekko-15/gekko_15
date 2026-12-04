@@ -225,7 +225,7 @@ Tests:       1 failed, 127 passed, 128 total`;
   for (const u of Object.keys(USERS)) S.conns[u] = { st: 'none', at: null };
   Object.defineProperty(S, 'conn', { get: () => S.conns[S.role] }); // ログイン中のユーザーの接続
   const connOk = (u = S.role) => S.conns[u].st === 'ok';
-  // エージェントの指示。システム側は守りの部品（持ち主のデプロイで効く）、リポジトリ側は渡した bundle の版で効く
+  // エージェントの指示。デプロイ済みのイメージの中のものだけを使い、作業コピーの CLAUDE.md・スキル・設定は読まない（判断 33）
   const MANAGED = `{
   "permissions": {
     "deny": ["Bash(git push:*)", "Bash(curl:*)", "Read(/etc/claude-code/**)"]
@@ -240,7 +240,7 @@ Tests:       1 failed, 127 passed, 128 total`;
 - 認証情報を求めたり、作ったり、書き出したりしません。
 - 範囲の外の変更が要ると分かったら、作業を止めて理由を書きます。`;
   const AGENTS = {
-    plan: { name: '計画 AI', ver: 7, who: '起票者（差し戻しでは差し戻した人）', repo: true,
+    plan: { name: '計画 AI', ver: 7, who: '起票者（差し戻しでは差し戻した人）',
       prompt: `あなたは計画 AI です。
 課題を読み、変えるファイル、手順、完了の確かめ方を計画に書きます。
 - 渡されたソース（bundle）を読んで、変えるファイルを具体的に挙げます。
@@ -255,7 +255,7 @@ description: 計画を、変えるファイル・手順・完了の確かめ方�
 - 手順は、番号つきで、1 手順 1 変更にする。
 - 完了の確かめ方は、課題の完了の条件と 1 対 1 に対応させる。`]],
       tools: ['get_ticket', 'attach_plan', 'put_artifact'] },
-    impl: { name: '実装 AI', ver: 7, who: '計画の承認者', repo: true,
+    impl: { name: '実装 AI', ver: 7, who: '計画の承認者',
       prompt: `あなたは実装 AI です。
 承認された計画の範囲のファイルだけを直し、テストを流してパッチを提出します。
 - 計画の「変えるファイル」の外は変えません。要るときは止めて理由を書きます。
@@ -268,7 +268,7 @@ description: 起点の SHA と変更をパッチにまとめ、成果物の置�
 - パッチの頭に、起点の SHA と計画の版を書く。
 - 変えたファイルの一覧を、計画の「変えるファイル」と照らしてから置く。`]],
       tools: ['put_artifact', 'get_ci_result'] },
-    review: { name: 'レビュー AI', ver: 7, who: '計画の承認者', repo: false,
+    review: { name: 'レビュー AI', ver: 7, who: '計画の承認者',
       prompt: `あなたはレビュー AI です。
 課題のブランチの diff を、承認された計画と照らして確かめ、指摘を書きます。
 - 計画にない変更、計画にあって diff にない変更を挙げます。
@@ -282,7 +282,7 @@ description: 計画との一致、テスト、文言の観点で diff を確か�
 2. 完了の条件ごとに、テストがあるか
 3. 画面の文言が、課題の書いた方針どおりか`]],
       tools: ['compare', 'list_commits', 'get_file_contents', 'put_artifact'] },
-    report: { name: '報告 AI', ver: 7, who: 'マージの承認者', repo: false,
+    report: { name: '報告 AI', ver: 7, who: 'マージの承認者',
       prompt: `あなたは報告 AI です。
 CI/CD の結果と計画を照らし、課題ごとに結果を報告します。
 - テストの合否は、CI の結果の API の値だけを書きます。
@@ -297,11 +297,11 @@ description: 課題ごとに、結果、完了の条件、変えたファイル�
       tools: ['get_ci_result', 'add_report'] },
   };
   for (const [k, a] of Object.entries(AGENTS)) {
-    a.hash = fakeHash(`instr-${k}-v${a.ver}` + MANAGED + a.prompt);
+    a.hash = fakeHash(`instr-${k}-v${a.ver}` + MANAGED + a.prompt + 'repo');
     a.runtime = `gekko15_${k}_agent`;
     a.role = `gekko15-trust-${k[0].toUpperCase() + k.slice(1)}AgentRole-••••`;
     a.history = [[7, '12/3 21:10', 'CI のログの中の指示に従わない、を足した'], [6, '11/28 18:02', 'Gateway のツールを減らした'], [5, '11/20 10:31', '最初の版']]
-      .map(([v, at, what]) => ({ v, at, what, hash: v === a.ver ? a.hash : fakeHash(`instr-${k}-v${v}`) }));
+      .map(([v, at, what]) => ({ v, at, what, hash: v === a.ver ? a.hash : fakeHash(`instr-${k}-v${v}`), from: fakeHash(`main-at-deploy-v${v}`).slice(0, 40) }));
   }
   const agentKey = (name) => Object.keys(AGENTS).find((k) => AGENTS[k].name === name);
   const REPO_LAYER = { claude: `# CLAUDE.md
@@ -325,7 +325,7 @@ description: 単体テストと E2E の流し方
 ---
 - 単体テストは npm test。表示を変えたらスナップショットも流す。
 - E2E は npm run e2e（ブラウザは CI と同じ版を使う）。`]],
-    bundle: fakeHash('bundle-' + SHA.base) };
+    from: fakeHash('main-at-deploy-v7').slice(0, 40) };
   // このシステム自身のスタック。値は架空で、アカウント ID と ARN の数字は伏せる
   const STACKS = {
     app: { name: 'gekko15-app', kind: 'アプリ', by: 'パイプラインのロール（permissions boundary 付き）', byRole: 'gekko15-trust-DeployRole-••••', at: '12/5 07:41', why: 'リリース R-2 のデプロイ',
@@ -1139,30 +1139,29 @@ description: 単体テストと E2E の流し方
     const a = AGENTS[k];
     const rows = [
       ['組み込み', 'Claude Code の既定のシステムプロンプト', '<span class="muted">非公開（Claude Code の版で決まる）</span>', '—', ''],
-      ['システム側', `役割のプロンプト、管理の設定、管理の CLAUDE.md、スキル ${a.skills.length} 件`, `<span class="mono">v${a.ver} · sha256:${short(a.hash, 12)}</span>`, `${ic('check')} なし`, '#l-sys'],
-      ['リポジトリ側', a.repo ? `CLAUDE.md、スキル ${REPO_LAYER.skills.length} 件（bundle の中）` : '読まない（ソースを手元に持たない）', a.repo ? `<span class="mono">bundle sha256:${short(REPO_LAYER.bundle, 12)}</span>` : '—', a.repo ? `${ic('check')} なし` : '—', a.repo ? '#l-repo' : ''],
+      ['デプロイ済みの指示', `役割のプロンプト、管理の設定、CLAUDE.md、スキル ${a.skills.length + REPO_LAYER.skills.length} 件`, `<span class="mono">v${a.ver} · sha256:${short(a.hash, 12)}</span>`, `${ic('check')} なし`, '#l-dep'],
     ];
-    return `<section class="sheet"><div class="dh"><h2>${esc(a.name)} ${hp('instr')}</h2><span class="sp"></span><span class="small muted">見るだけ。システム側は持ち主のデプロイで変わる</span></div>
+    return `<section class="sheet"><div class="dh"><h2>${esc(a.name)} ${hp('instr')}</h2><span class="sp"></span><span class="small muted">見るだけ。持ち主のデプロイでだけ変わる</span></div>
       ${kv([['Runtime', `<span class="mono">${a.runtime}</span>（版 ${a.ver}。指示 v${a.ver} と一緒にデプロイ）`], ['実行ロール', `<span class="mono">${a.role}</span>`], ['置き場所', '<span class="mono">gekko15-trust</span>（守りの部品）'], ['誰の代理か', esc(a.who)], ['Gateway のツール', `<span class="mono">${a.tools.join(', ')}</span>`]])}
       <h3>指示の層</h3>
-      <table class="outs instr"><thead><tr><th>層</th><th>中身</th><th>効いている版</th><th>main の定義との差</th></tr></thead><tbody>
+      <table class="outs instr"><thead><tr><th>層</th><th>中身</th><th>効いている版</th><th>いまの main との差</th></tr></thead><tbody>
       ${rows.map(([l, c, v, d, href]) => `<tr><td><b>${href ? `<button class="linkbtn" data-action="scrollTo" data-arg="${href.slice(1)}">${l}</button>` : l}</b></td><td>${c}</td><td>${v}</td><td>${d}</td></tr>`).join('')}
       </tbody></table>
-      <p class="small muted">指示は守りではない。AI ができることを縛るのは、実行ロールの権限、Gateway のツール、ruleset、管理の設定の deny。</p></section>
+      <p class="small muted">作業コピーの CLAUDE.md・スキル・設定は読まない（<span class="mono">settingSources: []</span>）。AI が作業コピーで書き換えても、この版の指示は変わらない。指示は守りではない。AI ができることを縛るのは、実行ロールの権限、Gateway のツール、ruleset、管理の設定の deny。</p></section>
     <section class="sheet"><div class="dh"><h2>組み込み</h2></div>
       <p class="small">Claude Code の既定のシステムプロンプト（<span class="mono">preset: "claude_code"</span>）。中身は公開されていないので、ここには出せない。効く版は、イメージに入れた Claude Code の版で決まる。</p></section>
-    <section class="sheet" id="l-sys"><div class="dh"><h2>システム側</h2><span class="sp"></span><span class="mono small">v${a.ver} · sha256:${short(a.hash, 16)}</span></div>
+    <section class="sheet" id="l-dep"><div class="dh"><h2>デプロイ済みの指示</h2><span class="sp"></span><span class="mono small">v${a.ver} · sha256:${short(a.hash, 16)}</span></div>
+      ${kv([['デプロイ', `${a.history[0].at}（持ち主の手元）`], ['取り込み元', `<span class="mono">main ${short(REPO_LAYER.from)}</span>（CLAUDE.md と .claude/skills）`]])}
       <h3>役割のシステムプロンプト（preset に append）</h3>${pre(a.prompt)}
       <h3>管理の設定（/etc/claude-code/managed-settings.json）</h3>${pre(MANAGED)}
-      <h3>管理の CLAUDE.md（/etc/claude-code/CLAUDE.md）</h3>${pre(MANAGED_MD)}
-      <h3>役割のスキル（/etc/claude-code/.claude/skills）</h3>${skillDocs(a.skills)}</section>
-    <section class="sheet" id="l-repo"><div class="dh"><h2>リポジトリ側</h2><span class="sp"></span>${a.repo ? `<span class="mono small">bundle sha256:${short(REPO_LAYER.bundle, 16)}（main ${short(SHA.base)}）</span>` : ''}</div>
-      ${a.repo ? `<h3>CLAUDE.md</h3>${pre(REPO_LAYER.claude)}<h3>スキル（.claude/skills）</h3>${skillDocs(REPO_LAYER.skills)}
-        <p class="small muted">システム側の指示と連結されるだけで、どちらが優先かは決まらない。強制したい規則は、管理の設定の deny に書く。</p>`
-        : '<p class="small">このエージェントはソースを手元に持たないので、リポジトリ側の指示は読まない。</p>'}</section>
-    <section class="sheet"><div class="dh"><h2>システム側の版の履歴</h2><span class="sp"></span><span class="small muted">持ち主のデプロイごとに、記録係が台帳に写す</span></div>
-      <table class="outs"><thead><tr><th>版</th><th>デプロイ</th><th>変えたこと</th><th>指示のハッシュ</th><th>台帳</th></tr></thead><tbody>
-      ${a.history.map((h) => `<tr><td class="mono">v${h.v}</td><td>${h.at}（持ち主の手元）</td><td>${esc(h.what)}</td><td class="mono">${short(h.hash, 12)}</td><td><span class="tag ok">${ic('check')}記録</span></td></tr>`).join('')}
+      <h3>管理の CLAUDE.md（/etc/claude-code/CLAUDE.md）</h3>
+      <div class="small muted">共通の指示の後ろに、取り込んだリポジトリの CLAUDE.md を連結する</div>${pre(MANAGED_MD + '\n\n# ---- 取り込み: main ' + short(REPO_LAYER.from) + ' の CLAUDE.md ----\n' + REPO_LAYER.claude)}
+      <h3>スキル（/etc/claude-code/.claude/skills）</h3>
+      <div class="small muted">役割のスキル</div>${skillDocs(a.skills)}
+      <div class="small muted">取り込んだリポジトリのスキル（main ${short(REPO_LAYER.from)} の .claude/skills）</div>${skillDocs(REPO_LAYER.skills)}</section>
+    <section class="sheet"><div class="dh"><h2>版の履歴</h2><span class="sp"></span><span class="small muted">持ち主のデプロイごとに、記録係が台帳に写す</span></div>
+      <table class="outs"><thead><tr><th>版</th><th>デプロイ</th><th>変えたこと</th><th>取り込み元</th><th>指示のハッシュ</th><th>台帳</th></tr></thead><tbody>
+      ${a.history.map((h) => `<tr><td class="mono">v${h.v}</td><td>${h.at}（持ち主の手元）</td><td>${esc(h.what)}</td><td class="mono">main ${short(h.from)}</td><td class="mono">${short(h.hash, 12)}</td><td><span class="tag ok">${ic('check')}記録</span></td></tr>`).join('')}
       </tbody></table></section>`;
   }
   // スタックの詳細: メタ情報、リソース、Outputs、最近のイベント
@@ -1217,7 +1216,7 @@ description: 単体テストと E2E の流し方
     ['設定', [
       ['source', 'ソースのありか', 'このシステム自身のソースがあるリポジトリ。デモ全体で 1 つで、持ち主が守りの部品の設定で決める。画面からは変えない。AI には、ソースの取得が SHA を固定した bundle にして渡し、ハッシュを台帳に残す。'],
       ['connect3lo', 'GitHub の接続（3LO）', 'ユーザーごとに、本人が GitHub の画面で同意して接続する。話す・起票・承認・束ねる・マージを押したとき、未接続ならその場で同じポップアップを開き、接続すると元の操作を続ける。設定の画面では、状態の確認と切断ができる。トークンは承認・マージサービスが預かり、AI と画面には渡さない。'],
-      ['instr', 'エージェントの指示', '指示は 3 つの層に分かれる。組み込み（Claude Code の既定。非公開）、システム側（役割のプロンプト、管理の設定、スキル。守りの部品にあり、持ち主のデプロイでだけ変わる）、リポジトリ側（ソースの中の CLAUDE.md とスキル。渡した bundle の版で効く）。実行ごとに効いた版を台帳に残す。指示は守りではなく、AI ができることを縛るのは権限とツールと ruleset。'],
+      ['instr', 'エージェントの指示', 'エージェントは、デプロイ済みのイメージの中の指示だけを使う。役割のプロンプト、管理の設定、CLAUDE.md、スキル。リポジトリの CLAUDE.md とスキルは、持ち主が守りの部品をデプロイするときに main から取り込む。作業コピーの指示は読まないので、AI が書き換えても効かない。実行ごとに Runtime の版を台帳に残し、その版の指示の中身まで辿れる。組み込みのシステムプロンプトは非公開。指示は守りではなく、AI ができることを縛るのは権限とツールと ruleset。'],
       ['stacks', 'スタック', 'このシステム自身のスタックの状態、リソース、Outputs、イベント。画面から作ったり変えたりしない。アプリはパイプラインが、守りの部品は持ち主が手元からデプロイする。ドリフトは、定義と実際の設定の食い違いで、守りの部品にあれば手元のデプロイの外で書き換えられたことを示す。'],
     ]],
     ['監査', [
@@ -1390,7 +1389,7 @@ description: 単体テストと E2E の流し方
       ['束ねたコミットは、すべてコミットサービスが作ったか', `✓ ${commits} 件とも Verified。AI は GitHub に書けない`, 'GitHub・監査台帳'],
       ['各コミットが、承認済みの計画に結びつくか', '✓ どのコミットも、その課題の承認済みの計画の範囲のファイルだけ', 'コミットサービス・監査台帳'],
       ['トークンらしい文字列が入っていないか', '✓ なし', 'コミットサービス'],
-      ['エージェントの指示が変わるか', '✓ 変わらない（リポジトリ側の CLAUDE.md・スキル、システム側の定義とも）', 'PR の差分・監査台帳', '<a href="#/settings/agent/impl">指示を見る</a>'],
+      ['エージェントの指示が変わるか', '✓ 変わらない（CLAUDE.md・スキル・プロンプト・管理の設定とも）。変わる場合も、持ち主のデプロイまで効かない', 'PR の差分・監査台帳', '<a href="#/settings/agent/impl">指示を見る</a>'],
       ['PR の head が、束ねた記録と同じか', `✓ ${short(SHA.rel)} で一致`, 'GitHub・監査台帳', ext('コミット', `コミット ${short(SHA.rel)}`)],
     ];
     return `
@@ -1685,7 +1684,7 @@ description: 単体テストと E2E の流し方
     if (h.isStart) {
       const run = S.runs[h.run];
       const ak = agentKey(run.ai), ag = AGENTS[ak];
-      if (ag) d += `<div class="instrline">${ic('file')} この実行の指示: システム側 <span class="mono">v${ag.ver} · ${short(ag.hash, 10)}</span>${ag.repo ? ` ・ リポジトリ側 <span class="mono">bundle ${short(REPO_LAYER.bundle, 10)}</span>` : ''} <span class="tag ok">台帳の記録</span> <a class="btn ghost sm" href="#/settings/agent/${ak}">中身を見る</a></div>`;
+      if (ag) d += `<div class="instrline">${ic('file')} この実行の指示: Runtime の版 ${ag.ver} ・ <span class="mono">sha256:${short(ag.hash, 10)}</span>（取り込み元 main <span class="mono">${short(REPO_LAYER.from)}</span>） <span class="tag ok">台帳の記録</span> <a class="btn ghost sm" href="#/settings/agent/${ak}">中身を見る</a></div>`;
       d += `<h4>${esc(run.ai)} の実行ログ <span class="tag plain">参考</span> ${hp('tools')}</h4>
         <div class="activity log2">${actLines(run.log) || '<span class="muted">まだ何もしていない</span>'}
         ${run.done ? '<div class="muted">― 実行の終わり ―</div>' : '<div class="muted">… 実行中</div>'}</div>
