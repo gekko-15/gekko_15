@@ -3,7 +3,7 @@
 **この文書の読み手:** このリポジトリで文書やコードを直す AI エージェントと開発者。設計の前提のうち、まだ実機で確かめていない事項と、外れたときの影響を並べる。確かめる順番と合格の基準は [計画](../../work/plan.md)、判断は [索引](README.md#判断の索引)。
 
 ## 要旨
-- 14 件ある。番号（U1 など）は、確かめた後も変えない。
+- 15 件ある。番号（U1 など）は、確かめた後も変えない。
 - 設計を覆しうるのは U4（裏で動く AI の OBO）と U7（ruleset とマージ）である。U4 は外れた（[事実 1-1](findings/1-1.md)）。U2 は当たった（[事実 2-1](findings/2-1.md)）。
 - 確かめたら、事実を 1 件足し、ここの行に事実の番号を書く。行は消さない。
 
@@ -24,3 +24,4 @@
 | U12 | IAM の Agent and workload identity（プレビュー）を Runtime に付けたとき、Node のエージェントとその子プロセスが身元つきの資格情報を使えるか。同じ Runtime で AgentCore Identity の OBO が通るか。CloudTrail の `onBehalfOf` に、エージェントとセッションの身元が残るか | AI の身元を、実行ロールの区別だけで示す（今の設計のまま）。採るかを決める材料がなくなるだけで、設計は覆らない | [4](decisions/4.md)、[10](decisions/10.md)、[12](decisions/12.md) |
 | U13 | ソースの取得の Lambda で、レイヤーに入れた git が動き、上限の時間と一時領域の中で、このリポジトリの bundle と、前の SHA からの差分の bundle を作れるか | git をコンテナイメージで入れる（ECR の保存料が続くので、持ち主に確かめる）。bundle を作れないときは、tarball を渡す | [30](decisions/30.md) |
 | U14 | マージ用の GitHub App のユーザーのトークンで、本人のこのリポジトリへの権限（書き込みの可否）と、noreply のメールアドレスに使う ID とログイン名を取れるか | 権限は、書き込み用の App のインストールのトークンで、協力者の一覧から引く。`Co-authored-by` は、ログイン名から組み立てる | [10](decisions/10.md)、[29](decisions/29.md) |
+| U15 | AgentCore Runtime の上の Agent SDK で、イメージに入れた管理の設定がいつも効き、`settingSources: ["project"]` で bundle の CLAUDE.md とスキルだけが読まれるか。`allowManagedPermissionRulesOnly` で、スキルによる権限の追加が無視されるか | システム側の指示を、管理の設定ではなく、Agent SDK の引数（`systemPrompt` と許可するツールの一覧）で渡す。リポジトリ側のスキルは読ませない | [31](decisions/31.md) |
