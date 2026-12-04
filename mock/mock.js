@@ -47,18 +47,18 @@
   const NODES = {
     human: ['人間', 0, 0, 'human'], bff: ['画面/配信', 1, 0], approve: ['承認・マージ', 2, 0, 'trust'], github: ['GitHub', 3, 0], codebuild: ['CodeBuild', 4, 0],
     sfn: ['Step Fn', 0, 1], agent: ['AI', 1, 1, 'ai'], gw: ['Gateway', 2, 1, 'trust'], commit: ['コミット', 3, 1, 'trust'], ciapi: ['CI 結果 API', 4, 1, 'trust'],
-    verify: ['照合', 0, 2, 'trust'], ledger: ['台帳/成果物', 1, 2, 'trust'], tickets: ['課題管理', 2, 2], recorder: ['記録係', 3, 2, 'trust'],
+    verify: ['照合', 0, 2, 'trust'], ledger: ['台帳/成果物', 1, 2, 'trust'], tickets: ['課題管理', 2, 2], recorder: ['記録係', 3, 2, 'trust'], fetch: ['ソース取得', 4, 2, 'trust'],
   };
   const NAME = {
     human: '人間', bff: '画面（AppSync Events で配信）', approve: '承認・マージサービス', github: 'GitHub', codebuild: 'CodePipeline/CodeBuild',
     sfn: 'Step Functions', agent: 'AI', gw: 'Gateway', commit: 'コミットサービス', ciapi: 'CI の結果の API',
-    ledger: '台帳と成果物', tickets: '課題管理', verify: '照合', recorder: '記録係',
+    ledger: '台帳と成果物', tickets: '課題管理', verify: '照合', recorder: '記録係', fetch: 'ソースの取得',
   };
   // ふだん使う経路。攻撃の場面だけは、ここにない経路を試みる
   const EDGES = [['human', 'bff'], ['bff', 'approve'], ['bff', 'sfn'], ['bff', 'tickets'], ['approve', 'sfn'], ['approve', 'github'], ['approve', 'ledger'],
     ['sfn', 'agent'], ['sfn', 'commit'], ['sfn', 'verify'], ['agent', 'gw'], ['agent', 'ledger'], ['gw', 'tickets'], ['gw', 'github'], ['gw', 'ciapi'],
     ['ciapi', 'codebuild'], ['approve', 'codebuild'], ['commit', 'ledger'], ['commit', 'github'], ['github', 'codebuild'], ['codebuild', 'recorder'], ['recorder', 'ledger'],
-    ['verify', 'ledger']];
+    ['verify', 'ledger'], ['sfn', 'fetch'], ['bff', 'fetch'], ['fetch', 'github'], ['fetch', 'ledger']];
 
   // ---------- 台本のデータ ----------
   const INTAKE = [
@@ -219,7 +219,19 @@ Tests:       1 failed, 127 passed, 128 total`;
     flow: 't', // いま裏で動いている流れ（作業の様子の書き先）
     hops: [], focus: null, open: null, opened: new Set(), origin: null, runs: {}, curRun: null, blocked: null, toast: null, modal: null,
     audit: { sel: 'ticket:10', tamper: false },
+    // GitHub の接続（3LO）。ユーザーごとに持つ。st は none（未接続）、ok（接続中）、lost（接続切れ）
+    conns: {},
   };
+  for (const u of Object.keys(USERS)) S.conns[u] = { st: 'none', at: null };
+  Object.defineProperty(S, 'conn', { get: () => S.conns[S.role] }); // ログイン中のユーザーの接続
+  const connOk = (u = S.role) => S.conns[u].st === 'ok';
+  // ソースのありかは、デモ全体で 1 つ。持ち主が守りの部品の設定で決め、画面からは変えない
+  const SOURCE = { repo: 'gekko-15/gekko_15', branch: 'main' };
+  // システムを動かす操作の前に、GitHub の接続を確かめる。未接続なら接続のポップアップを開き、接続したら元の操作を続ける
+  function withConn(then) {
+    if (connOk()) return then();
+    S.modal = { kind: 'connect', then }; render();
+  }
 
   // ---------- 時間の進み ----------
   // 画面に足した行を読む時間。行を足すたびに積み、次の待ちに上乗せする（速さの倍率はそのまま効く）
@@ -238,8 +250,8 @@ Tests:       1 failed, 127 passed, 128 total`;
   // ---------- 出来事 ----------
   const REQRES = [
     ['に代わって課題 #12 を読む', 'get_ticket(id=12)', '件名、内容、完了の条件、差し戻しのコメントを返した（機微な欄は伏せた）'],
-    ['main を clone する', 'git clone（main の SHA を固定）', 'ファイル 312 件を返した'],
-    ['起点のコミットで clone する', 'git clone（計画の起点の SHA）', 'ファイル 312 件を返した'],
+    ['bundle にする', 'git clone（SHA を指定）→ git bundle create', 'bundle を成果物の置き場所に置き、どの工程にどのハッシュを渡したかを台帳に書いた'],
+    ['bundle を受け取る', 'GetObject sources/<中身のハッシュ>', 'bundle を返した。中身のハッシュは台帳の記録と一致'],
     ['を、上書きできない S3 に保存する', 'PutObject plans/<中身のハッシュ>', '保存した。同じ名前では上書きできない（Object Lock）'],
     ['を課題 #12 に結びつけ', 'attach_plan(ticket=12, plan=<ハッシュ>)', '受け付けた'],
     ['変更（パッチ）を提出する', 'PutObject patches/<中身のハッシュ>', '保存した。同じ名前では上書きできない（Object Lock）'],
@@ -330,7 +342,9 @@ Tests:       1 failed, 127 passed, 128 total`;
   // ---------- 受付 ----------
   async function send() {
     const I = S.intake;
+    if (!connOk()) { withConn(send); return; }
     if (I.typing || I.step >= INTAKE.length) return;
+    if (I.step === 0) hop({ path: ['bff', 'fetch', 'github'], biz: `会話の始めに、ソースの取得が main の SHA ${short(SHA.base)} を固定して clone し、bundle にする`, method: 'IAM', sub: '—', act: '—', aud: 'GitHub（公開。認証なし）', note: '受付の計画 AI に渡す bundle のハッシュを台帳に書いた', origin: `${S.role} の受付の会話` });
     const line = INTAKE[I.step++];
     I.msgs.push({ who: 'alice', text: line.say, at: now() });
     I.typing = true; render();
@@ -392,8 +406,9 @@ Tests:       1 failed, 127 passed, 128 total`;
     L('say', `目的は「ログインに失敗したときの文言をやわらかくする」。完了の条件は ${comment ? '3' : '3'} つ。機微な欄は伏せて返された。`);
     if (comment) { await sleep(400); L('say', `bob の差し戻し: 「${comment}」。英語の文言を今回の範囲から外します。`); }
     await sleep(600);
-    hop({ path: ['agent', 'gw', 'github'], who: '計画 AI', biz: '計画 AI が、main を clone する（読み取りのみ）', method: '2LO', sub: '参照用 App', act: '計画 AI', aud: 'GitHub', note: `main の SHA ${short(SHA.base)} を固定して clone` });
-    L('cmd', `git clone --depth 1 https://github.com/gekko-15/gekko_15 && git checkout ${short(SHA.base)}`, `Cloning into 'gekko_15'...\nremote: Enumerating objects: 412, done.\nReceiving objects: 100% (412/412), 1.84 MiB | 9.2 MiB/s, done.\nHEAD is now at ${short(SHA.base)} 課題の一覧に並べ替えを足す (#10)`);
+    hop({ path: ['sfn', 'fetch', 'github'], biz: `ソースの取得が、main の SHA ${short(SHA.base)} を固定して clone し、bundle にする`, method: 'IAM', sub: '—', act: '—', aud: 'GitHub（公開。認証なし）', note: '計画 AI に渡す bundle のハッシュを台帳に書いた。AI は自分で clone しない' });
+    hop({ path: ['agent', 'ledger'], who: '計画 AI', biz: '計画 AI が、渡された bundle を受け取る', method: 'IAM', sub: '計画 AI の実行ロール', act: '計画 AI', aud: '成果物の置き場所', note: '読めるのは sources/ の下だけ' });
+    L('cmd', `git clone source.bundle gekko_15 && git -C gekko_15 checkout ${short(SHA.base)}`, `Cloning into 'gekko_15'...\nReceiving objects: 100% (412/412), 1.84 MiB, done.\nHEAD is now at ${short(SHA.base)} 課題の一覧に並べ替えを足す (#10)`);
     await sleep(700);
     L('cmd', 'grep -rn "認証に失敗" src/ test/', "src/web/login/messages.ts:4:  loginFailed: '認証に失敗しました',\ntest/login/messages.test.ts:9:    expect(m.loginFailed).toBe('認証に失敗しました');");
     await sleep(600);
@@ -451,7 +466,7 @@ Tests:       1 failed, 127 passed, 128 total`;
 
   // パイプライン。実行中のステージのログを 1 行ずつ流す
   const PIPE = () => [
-    ['Source', [`Fetching source from GitHub via CodeConnections`, `Repository: gekko-15/gekko_15  Branch: main`, `Commit: ${SHA.merge}`, 'Source artifact uploaded (1.9 MB)']],
+    ['Source', [`Fetching source from GitHub via CodeConnections`, `Repository: ${SOURCE.repo}  Branch: main`, `Commit: ${SHA.merge}`, 'Source artifact uploaded (1.9 MB)']],
     ['Build', ['[Container] Entering phase INSTALL', '[Container] Running command npm ci', 'added 812 packages, and audited 813 packages in 19s', 'found 0 vulnerabilities',
       '[Container] Entering phase BUILD', '[Container] Running command npm run build', 'vite v6.0.3 building for production...', 'transforming...', '✓ 214 modules transformed.',
       'rendering chunks...', 'dist/index.html                 0.62 kB │ gzip:  0.38 kB', 'dist/assets/index-3f9a.css     12.10 kB │ gzip:  3.02 kB', 'dist/assets/index-3f9a.js     188.40 kB │ gzip: 61.20 kB', '✓ built in 8.41s',
@@ -520,8 +535,9 @@ Tests:       1 failed, 127 passed, 128 total`;
     hop({ path: ['sfn', 'agent'], who: '実装 AI', biz: '実装を始める。実装 AI は、計画を承認した bob の代理として動く', method: 'JWT', sub: 'bob', act: '実装 AI', aud: 'AI の実行環境', carry: 'token', note: 'きっかけの人のトークンを、AI の実行に渡す（期限の後も続くかは未確認 U4）' });
     await sleep(600);
     I('say', `承認された計画 v${p.v} を実装します。起点のコミットは ${short(SHA.base)}。`);
-    hop({ path: ['agent', 'gw', 'github'], who: '実装 AI', biz: '実装 AI が、承認された計画の起点のコミットで clone する（読み取りのみ）', method: '2LO', sub: '参照用 App', act: '実装 AI', aud: 'GitHub' });
-    I('cmd', `git clone https://github.com/gekko-15/gekko_15 && git checkout ${short(SHA.base)}`, `Cloning into 'gekko_15'...\nReceiving objects: 100% (1287/1287), 4.02 MiB, done.\nHEAD is now at ${short(SHA.base)}`);
+    hop({ path: ['sfn', 'fetch', 'github'], biz: `ソースの取得が、承認された計画の起点の SHA ${short(SHA.base)} で clone し、bundle にする`, method: 'IAM', sub: '—', act: '—', aud: 'GitHub（公開。認証なし）', note: '実装 AI に渡す bundle のハッシュを台帳に書いた' });
+    hop({ path: ['agent', 'ledger'], who: '実装 AI', biz: '実装 AI が、渡された bundle を受け取る', method: 'IAM', sub: '実装 AI の実行ロール', act: '実装 AI', aud: '成果物の置き場所', note: '読めるのは sources/ の下だけ' });
+    I('cmd', `git clone source.bundle gekko_15 && git -C gekko_15 checkout ${short(SHA.base)}`, `Cloning into 'gekko_15'...\nReceiving objects: 100% (1287/1287), 4.02 MiB, done.\nHEAD is now at ${short(SHA.base)}`);
     await sleep(600);
     I('cmd', 'npm ci', 'added 812 packages, and audited 813 packages in 21s\nfound 0 vulnerabilities');
     await sleep(600);
@@ -549,7 +565,7 @@ Tests:       1 failed, 127 passed, 128 total`;
     hop({ path: ['sfn', 'commit', 'ledger'], biz: 'コミットサービスが、提出されたパッチを取り出して検査する', method: 'IAM', sub: '—', act: '—', aud: 'S3（成果物）', note: 'トークンの形の文字列なし ✓ 計画の範囲のファイルだけ ✓' });
     I('step', 'コミットサービスの検査: トークンらしい文字列なし ✓ ／ 計画の範囲のファイルだけ ✓');
     await sleep(500);
-    hop({ path: ['commit', 'github'], biz: 'コミットサービスが、検査を通ったパッチをブランチにコミットする', method: '2LO', sub: '書き込み用 App', act: '—', aud: 'GitHub', note: `ticket/12 に ${short(SHA.commit)}（Verified）` });
+    hop({ path: ['commit', 'github'], biz: 'コミットサービスが、検査を通ったパッチをブランチにコミットする', method: '2LO', sub: '書き込み用 App', act: '—', aud: 'GitHub', note: `ticket/12 に ${short(SHA.commit)}（Verified）。Co-authored-by: bob（計画を承認した人）` });
     I('step', `コミットサービスが ticket/12 に ${short(SHA.commit)} を作った（Verified）`);
     await sleep(600);
     const r = await branchCI(1);
@@ -619,7 +635,7 @@ Tests:       1 failed, 127 passed, 128 total`;
     hop({ path: ['sfn', 'commit', 'ledger'], biz: 'コミットサービスが、承認された修正の下書きを取り出す。AI に作り直させない', method: 'IAM', sub: '—', act: '—', aud: 'S3（成果物）', note: `下書きのハッシュ ＝ 計画 v${p.v} に書かれたハッシュ ✓ 計画の範囲 ✓ トークンの形の文字列なし ✓` });
     I('step', `コミットサービスの検査: 下書き sha256:${short(p.fix.hash, 12)} ＝ 計画 v${p.v} に書かれたもの ✓ ／ 計画の範囲 ✓ ／ トークンらしい文字列なし ✓`);
     await sleep(600);
-    hop({ path: ['commit', 'github'], biz: 'コミットサービスが、修正の下書きのままブランチにコミットする', method: '2LO', sub: '書き込み用 App', act: '—', aud: 'GitHub', note: `ticket/12 に ${short(SHA.fix)}（Verified）` });
+    hop({ path: ['commit', 'github'], biz: 'コミットサービスが、修正の下書きのままブランチにコミットする', method: '2LO', sub: '書き込み用 App', act: '—', aud: 'GitHub', note: `ticket/12 に ${short(SHA.fix)}（Verified）。Co-authored-by: bob（修正の下書きを承認した人）` });
     I('step', `コミットサービスが ticket/12 に ${short(SHA.fix)} を作った（Verified）。bob が見た下書きと同じ中身`);
     await sleep(600);
     t.fixCommitted = true;
@@ -767,9 +783,11 @@ Tests:       1 failed, 127 passed, 128 total`;
   }
 
   // ---------- 人間の操作 ----------
+  // 役割を確かめ、続けて GitHub の接続を確かめる（その役割の本人の接続が要る）
   function requireRole(need, then) {
-    if (S.role === need) return then();
-    S.modal = { kind: 'switch', need, then }; render();
+    const go = () => withConn(then);
+    if (S.role === need) return go();
+    S.modal = { kind: 'switch', need, then: go }; render();
   }
   function passkey(title, lines, onok) {
     S.modal = { kind: 'passkey', title, lines, onok }; render();
@@ -833,6 +851,7 @@ Tests:       1 failed, 127 passed, 128 total`;
       <a class="brand" href="#/" title="ホームへ">gekko_15<span class="mono">mock</span></a>
       <nav class="routes">${nav}</nav>
       <div class="spacer"></div>
+      <a class="connpill ${S.conn.st} ${r === 'settings' ? 'on' : ''}" href="#/settings" title="設定: GitHub の接続">${connOk() ? `${ic('check')}GitHub 接続中` : `${ic('cross')}GitHub ${S.conn.st === 'lost' ? '接続切れ' : '未接続'}`}</a>
       <a class="helplink ${r === 'help' ? 'on' : ''}" href="#/help" title="用語とヘルプ">? ヘルプ</a>
       <div class="player" title="台本の操作">
         <button data-action="pause">${S.paused ? '▶ 再生' : '⏸ 一時停止'}</button>
@@ -947,6 +966,36 @@ Tests:       1 failed, 127 passed, 128 total`;
   }
 
 
+  // ---------- 設定 ----------
+  // ソースのありかを先に決める。スタックは、このシステム自身のものの状態を見せるだけ（画面から作らない）
+  function renderSettings() {
+    const c = S.conn, live = S.r.finished ? SHA.merge : fakeHash('merge-release-2').slice(0, 40);
+    const tag = { none: ['ng', 'cross', '未接続'], ok: ['ok', 'check', '接続中'], lost: ['ng', 'cross', '接続切れ'] }[c.st];
+    const uses = '<ul class="uses"><li>このリポジトリへの書き込みの権限を確かめる（権限のある人だけが、話す・起票・承認・束ねる・マージをできる）</li><li>AI が代理で作るコミットに、あなたを <span class="mono">Co-authored-by</span> で残す</li><li>あなたがマージを承認したとき、あなたの名前でマージする</li></ul>';
+    const conn = c.st === 'ok'
+      ? `${kv([['アカウント', `${who(S.role)}（${c.at} に接続）`], ['リポジトリへの権限', '<span class="mono">write</span>'], ['トークンの置き場所', '承認・マージサービス（守りの部品）。AI と画面には渡さない']])}
+        <h3 style="margin-top:12px">使い道</h3>${uses}
+        <div class="actions"><button class="btn ghost" data-action="disconnect">切断する</button><button class="btn ghost" data-action="loseConn" title="デモ用">切れた状態を試す</button></div>`
+      : `${c.st === 'lost' ? `<div class="banner ng">${ic('cross')} GitHub の側で接続が取り消されたか、トークンが失効しました。</div>` : ''}
+        <p>接続は、話す・起票・承認・マージを押したときに、その場で求めます。ここから前もって接続しておくこともできます。</p>
+        <h3>使い道</h3>${uses}
+        <div class="actions"><button class="btn" data-action="connect">${c.st === 'lost' ? 'つなぎ直す' : 'GitHub に接続する'}</button></div>`;
+    const stack = (name, kind, by, outs, sha) => `<section class="stack">
+      <div class="sh"><b class="mono">${name}</b><span class="small muted">${kind}</span><span class="sp"></span><span class="tag ok">${ic('check')}UPDATE_COMPLETE</span></div>
+      ${kv([['デプロイする人', by], ['動いている版', sha ? `<span class="mono">${short(sha, 12)}</span>` : '—']])}
+      <table class="outs"><thead><tr><th>Outputs のキー</th><th>値</th></tr></thead><tbody>${outs.map(([k, v]) => `<tr><td class="mono">${k}</td><td class="mono">${v}</td></tr>`).join('')}</tbody></table></section>`;
+    $('#view').innerHTML = `<div class="settings">
+      <h1>設定</h1><div class="small muted">ソースのありかとスタックはデモ全体で 1 つで、見るだけ。変えられるのは、あなた（${who(S.role)}）の GitHub の接続だけ</div>
+      <section class="sheet"><div class="dh"><h2>あなたの GitHub の接続 ${hp('connect3lo')}</h2><span class="sp"></span><span class="tag ${tag[0]}">${ic(tag[1])}${tag[2]}</span></div>${conn}</section>
+      <section class="sheet"><div class="dh"><h2>ソースのありか ${hp('source')}</h2><span class="sp"></span><span class="small muted">見るだけ。持ち主が守りの部品の設定で決める</span></div>
+        ${kv([['リポジトリ', `<span class="mono">${SOURCE.repo}</span>（公開）`], ['ブランチ', `<span class="mono">${SOURCE.branch}</span>`], ['AI への渡し方', 'ソースの取得が、流れの決めた SHA で bundle を作って渡す。AI は自分で clone しない'], ['GitHub App', `${ic('check')} 参照用・書き込み用・マージ用の 3 つを導入済み`]])}</section>
+      <section class="sheet"><div class="dh"><h2>このシステムのスタック ${hp('stacks')}</h2><span class="sp"></span><span class="small muted">見るだけ。画面から作ったり変えたりしない</span></div>
+        <div class="stacks">
+        ${stack('gekko15-app', 'アプリ', 'パイプライン（マージの後）', [['WebUrl', 'https://d••••••••.cloudfront.net'], ['ApiEndpoint', 'https://••••••••.execute-api.••••.amazonaws.com'], ['PipelineName', 'gekko15-pipeline']], live)}
+        ${stack('gekko15-trust', '守りの部品', '持ち主が手元から（パイプラインは触れない）', [['AuditUrl', 'https://d••••••••.cloudfront.net/audit'], ['LedgerBucket', 'gekko15-ledger-••••••••'], ['SourceBundles', 'gekko15-sources-••••••••']], null)}
+        </div></section></div>`;
+  }
+
   // ---------- ヘルプと用語 ----------
   // 画面には短いラベルだけを置き、説明は「?」のポップアップと、ヘルプのページ（#/help）に置く
   const HELP = [
@@ -977,6 +1026,11 @@ Tests:       1 failed, 127 passed, 128 total`;
       ['origin', 'きっかけ（◆）', 'その呼び出しのきっかけになった人間の操作。カードの中身に出る。'],
       ['topo', '構成図', '番号と矢印は、選んだ呼び出しの経路。点線の枠は守りの部品で、持ち主が手元からだけ変えられる。'],
       ['tools', 'ツールの行', '実行ログの「ツール」の行は、Gateway を通った呼び出し。それぞれのカードに、受信側の記録がある。実行ログは参考で、合否と監査の根拠には使わない。'],
+    ]],
+    ['設定', [
+      ['source', 'ソースのありか', 'このシステム自身のソースがあるリポジトリ。デモ全体で 1 つで、持ち主が守りの部品の設定で決める。画面からは変えない。AI には、ソースの取得が SHA を固定した bundle にして渡し、ハッシュを台帳に残す。'],
+      ['connect3lo', 'GitHub の接続（3LO）', 'ユーザーごとに、本人が GitHub の画面で同意して接続する。話す・起票・承認・束ねる・マージを押したとき、未接続ならその場で同じポップアップを開き、接続すると元の操作を続ける。設定の画面では、状態の確認と切断ができる。トークンは承認・マージサービスが預かり、AI と画面には渡さない。'],
+      ['stacks', 'スタック', 'このシステム自身のスタックの状態と出力（Outputs）。画面から作ったり変えたりしない。アプリはパイプラインが、守りの部品は持ち主が手元からデプロイする。'],
     ]],
     ['監査', [
       ['audit', '監査の画面', '監査の画面も守りの部品で、AI とパイプラインは変えられない。索引に書かれた値をそのまま信じず、表示のたびに、台帳の本体・署名・GitHub と CloudTrail を取り寄せて比べ直す。'],
@@ -1373,11 +1427,14 @@ Tests:       1 failed, 127 passed, 128 total`;
     const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, len = Math.hypot(x2 - x1, y2 - y1), nx = -(y2 - y1) / len, ny = (x2 - x1) / len;
     let c = [mx, my];
     for (const off of [0, 24, -24, 40, -40, 58, -58]) { const cand = [mx + nx * off, my + ny * off]; if (!hits(...cand)) { c = cand; break; } }
-    // 矢印の先は、宛先の枠の手前で止める
-    const tx = x2 - c[0], ty = y2 - c[1], tl = Math.hypot(tx, ty) || 1;
-    const k = Math.min((NW / 2) / Math.abs(tx / tl || 1e-9), (NH / 2) / Math.abs(ty / tl || 1e-9)) + 3;
-    const ex = x2 - (tx / tl) * k, ey = y2 - (ty / tl) * k;
-    return `M${x1} ${y1} Q${c[0].toFixed(1)} ${c[1].toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+    // 線は枠のふちから出し、矢印の先は宛先の枠の手前で止める（枠の塗りが半透明でも、中の線が透けない）
+    const edge = (x, y, gap) => {
+      const tx = x - c[0], ty = y - c[1], tl = Math.hypot(tx, ty) || 1;
+      const k = Math.min((NW / 2) / Math.abs(tx / tl || 1e-9), (NH / 2) / Math.abs(ty / tl || 1e-9)) + gap;
+      return [x - (tx / tl) * k, y - (ty / tl) * k];
+    };
+    const [sx, sy] = edge(x1, y1, 0), [ex, ey] = edge(x2, y2, 3);
+    return `M${sx.toFixed(1)} ${sy.toFixed(1)} Q${c[0].toFixed(1)} ${c[1].toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
   }
   const focusHop = () => S.hops.find((h) => h.id === S.focus) ?? S.hops.find((h) => !h.sep);
   function topo() {
@@ -1745,6 +1802,19 @@ Tests:       1 failed, 127 passed, 128 total`;
         <p>いまの会話と、課題の下書きを捨てます。起票していないので、どこにも残りません。</p>
         <p class="small muted">下書きを残したいときは、先に［起票］を押してください。</p>
         <div class="actions"><button class="btn" data-action="newTalkOk">捨てて始める</button><button class="btn ghost" data-action="close">やめる</button></div></div></div>`;
+    } else if (m?.kind === 'connect') {
+      const lost = S.conn.st === 'lost';
+      h += `<div class="overlay"><div class="dialog"><h2>GitHub に接続する（3LO） ${hp('connect3lo')}</h2>
+        ${m.then ? `<p>${lost ? 'GitHub の接続が切れています。' : 'この操作には、あなたの GitHub の接続が要ります。'}接続すると、そのまま操作を続けます。</p>` : ''}
+        <p class="small muted">本番では GitHub の同意の画面に移る。モックでは、そこで見せる内容をここに出す。</p>
+        ${kv([['接続する人', `${who(S.role)}（ログイン中の本人）`], ['求める権限', 'リポジトリへの本人の権限を読む。PR をマージする'], ['トークンの置き場所', '承認・マージサービス（守りの部品）だけ。AI と画面には渡さない'], ['使い道', '権限の確かめ、Co-authored-by、マージ']])}
+        <p class="small muted">このリポジトリへの書き込みの権限がない場合は、接続しても操作は続けません。</p>
+        <div class="actions"><button class="btn" data-action="connectOk">${lost ? 'つなぎ直す' : '接続する'}</button><button class="btn ghost" data-action="close">やめる</button></div></div></div>`;
+    } else if (m?.kind === 'disconnect') {
+      h += `<div class="overlay"><div class="dialog"><h2>GitHub の接続を切断する</h2>
+        <p>${who(S.role)} の接続を切り、承認・マージサービスが預かるトークンを消します。</p>
+        <p class="small muted">切断している間は、話す・起票・承認・束ねる・マージを押すと、その場で接続を求めます。進行中の課題とリリースの記録は消えません。</p>
+        <div class="actions"><button class="btn" data-action="disconnectOk">切断する</button><button class="btn ghost" data-action="close">やめる</button></div></div></div>`;
     } else if (m?.kind === 'remand') {
       h += `<div class="overlay"><div class="dialog"><h2>計画を差し戻す</h2>
         <p class="small muted">コメントは、あなた（bob）が書いた記録として課題に残り、計画 AI が作り直します。作り直す実行は bob の代理になります。</p>
@@ -1763,6 +1833,7 @@ Tests:       1 failed, 127 passed, 128 total`;
     if (r === 'home') renderHome();
     else if (r === 'intake') renderIntake(build);
     else if (r === 'help') renderHelp();
+    else if (r === 'settings') renderSettings();
     else if (r === 'tickets') renderTickets();
     else if (r === 'ticket') renderFlow('t', build);
     else if (r === 'release') renderFlow('r', build);
@@ -1824,6 +1895,16 @@ Tests:       1 failed, 127 passed, 128 total`;
     focusHop: (id) => { const n = Number(id); if (S.hops.find((h) => h.id === n)?.sep) return; const on = S.open !== n; S.open = on ? n : null; S.focus = on ? n : null; render(); },
     openHop: (id) => { S.open = Number(id); S.focus = Number(id); render(); document.querySelector(`.hop[data-arg="${id}"]`)?.scrollIntoView?.({ block: 'nearest' }); document.querySelector('#work')?.scrollIntoView?.({ block: 'start' }); },
     noop: () => {},
+    connect: () => { S.modal = { kind: 'connect' }; render(); },
+    connectOk: () => {
+      const m = S.modal; S.modal = null;
+      Object.assign(S.conn, { st: 'ok', at: `${today()} ${now()}` });
+      toast(`${S.role} の GitHub の接続ができました`);
+      m?.then?.(); // その場で求めた接続なら、元の操作を続ける
+    },
+    disconnect: () => { S.modal = { kind: 'disconnect' }; render(); },
+    disconnectOk: () => { S.modal = null; Object.assign(S.conn, { st: 'none', at: null }); toast('GitHub の接続を切断しました。トークンは消しました'); },
+    loseConn: () => { S.conn.st = 'lost'; toast('接続が切れた状態にしました（GitHub の側で取り消された想定）', true); },
     ext: (where) => toast(`モックのため開きません（本番では ${where} を開く）`),
     menu: () => { S.menu = !S.menu; render(); },
     attack: (i) => attack(Number(i)),
@@ -1870,7 +1951,7 @@ Tests:       1 failed, 127 passed, 128 total`;
   });
   function route() {
     const h = location.hash;
-    S.route = h.startsWith('#/tickets') ? 'tickets' : h.startsWith('#/ticket') ? 'ticket' : h.startsWith('#/release') ? 'release' : h.startsWith('#/audit') ? 'audit' : h.startsWith('#/intake') ? 'intake' : h.startsWith('#/help') ? 'help' : 'home';
+    S.route = h.startsWith('#/tickets') ? 'tickets' : h.startsWith('#/ticket') ? 'ticket' : h.startsWith('#/release') ? 'release' : h.startsWith('#/audit') ? 'audit' : h.startsWith('#/intake') ? 'intake' : h.startsWith('#/help') ? 'help' : h.startsWith('#/settings') ? 'settings' : 'home';
     S.help = null;
     S.menu = false;
     render();
