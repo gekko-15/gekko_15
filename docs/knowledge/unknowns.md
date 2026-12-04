@@ -14,9 +14,9 @@
 | U2 | Runtime のセッションストレージ（プレビュー）が、課題 1 件の作業の間ファイルを保つか。アイドルのタイムアウトとセッションの上限の時間 | 作業の途中で複製を作り直す。実装 AI のパッチを、こまめに成果物として置く | [4](decisions/4.md)、[5](decisions/5.md) |
 | U3 | Step Functions から Runtime を直接呼べるか | 間に Lambda を挟む | [19](decisions/19.md) |
 | U4 | 裏で動く AI が、人間のトークンの期限の後も OBO を続けられるか（AgentCore Identity の、ユーザーに結びついたワークロードのトークンで足りるか） | 承認のときに、期限の長い委任のトークンを発行する仕組みが要る。委任の期限の設計が変わる | [10](decisions/10.md)、[20](decisions/20.md) |
-| U5 | GitHub App が API で作ったコミットに、GitHub が Verified の署名を付けるか | コミットを作ったのがコミットサービスであることを、外から示す別の手段が要る | [6](decisions/6.md) |
+| U5 | GitHub App が API で作ったコミットに、GitHub が Verified の署名を付けるか。課題のブランチを束ねて API で作ったマージのコミットにも付くか | コミットを作ったのがコミットサービスであることを、外から示す別の手段が要る | [6](decisions/6.md)、[25](decisions/25.md) |
 | U6 | 無料の組織で、監査ログをどこまで見られるか（API で取れるのは Enterprise だけの見込み） | 事後の検証で、GitHub の監査ログを画面に出せない。PR とマージの記録（REST API）で代える | [13](decisions/13.md) |
-| U7 | main の ruleset（承認 1 件の必須、bypass は人間だけ）の下で、マージサービスが人間の 3LO のトークンで、承認と、`sha` を指定したマージを行えるか | ruleset の条件か、マージの手順を変える | [9](decisions/9.md)、[13](decisions/13.md) |
+| U7 | main の ruleset（承認 1 件の必須、bypass は人間だけ）の下で、マージサービスが人間の 3LO のトークンで、承認と、`sha` を指定したマージを行えるか。マージのコミットを含むリリースの PR でも行えるか | ruleset の条件か、マージの手順を変える | [9](decisions/9.md)、[13](decisions/13.md)、[25](decisions/25.md) |
 | U8 | GitHub App のユーザーのトークンを、AgentCore Identity の 3LO で扱えるか（gekko_14 は GitHub の 3LO を Identity で確かめたが、App の種類は確かめ直す） | マージサービスが、自分でトークンを取って保管する | [9](decisions/9.md)、[11](decisions/11.md) |
 | U9 | CloudTrail の記録が届くまでの遅れ | 画面の事後の検証の区画で、照合が終わるまでの見せ方を変える | [12](decisions/12.md) |
 | U10 | 承認・マージサービスが、マージの承認者を `SourceIdentity` に持つロールセッションでパイプラインを始めたとき、その身元が、開始の記録と、パイプラインの中の処理（CodeBuild、CloudFormation）の記録のどこまで残るか。推定では、開始の記録にだけ残る | マージの承認者と中の処理は、パイプラインの実行の ID で台帳から結びつける。画面と監査では、身元が残る範囲を開始の記録だけと示す | [10](decisions/10.md)、[21](decisions/21.md) |

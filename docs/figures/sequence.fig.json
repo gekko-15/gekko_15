@@ -1,153 +1,30 @@
 {
   "kind": "sequence",
-  "title": "課題 1 件の処理の流れ（8 つの工程）",
-  "desc": "起票から報告までの 8 つの工程で、AI は、その実行のきっかけを作った人間の代理として動く。代理は、起票者、計画の承認者、マージの承認者と移る。人間の承認は承認・マージサービスだけが受け、署名を確かめてから流れを進める。マージは承認した SHA を指定して行い、パイプラインも承認・マージサービスが始める。",
+  "title": "課題の流れ（6 つの工程）",
+  "desc": "課題の流れで、計画 AI は起票者の代理で計画を作り、実装 AI とレビュー AI は計画の承認者の代理で動く。GitHub に書くのはコミットサービスだけで、ブランチのテストが失敗し、修正が計画の範囲の外なら、計画を作り直して承認を受け直す。レビューが済むと、課題はリリース待ちになる。",
   "participants": [
-    {
-      "id": "human",
-      "name": "人間",
-      "sub": "役割ごとのユーザー"
-    },
-    {
-      "id": "approve",
-      "name": "承認・マージ",
-      "sub": "署名を確かめる",
-      "cls": "k2"
-    },
-    {
-      "id": "sfn",
-      "name": "Step Functions",
-      "sub": "流れの進行"
-    },
-    {
-      "id": "agents",
-      "name": "AI エージェント",
-      "sub": "4 つの Runtime",
-      "cls": "k1"
-    },
-    {
-      "id": "github",
-      "name": "GitHub",
-      "sub": "と CodeBuild"
-    }
+    { "id": "human", "name": "人間", "sub": "役割ごとのユーザー" },
+    { "id": "approve", "name": "承認・マージ", "sub": "署名を確かめる", "cls": "k2" },
+    { "id": "sfn", "name": "Step Functions", "sub": "流れの進行" },
+    { "id": "agents", "name": "AI エージェント", "sub": "計画・実装・レビュー", "cls": "k1" },
+    { "id": "github", "name": "GitHub", "sub": "コミットサービスが書く" }
   ],
   "items": [
-    {
-      "from": "human",
-      "to": "agents",
-      "label": "1 会話して下書きを作る"
-    },
-    {
-      "from": "human",
-      "to": "sfn",
-      "label": "起票する"
-    },
-    {
-      "from": "sfn",
-      "to": "agents",
-      "label": "2 計画を依頼する"
-    },
-    {
-      "note": {
-        "over": [
-          "agents"
-        ],
-        "text": "計画 AI は起票者の代理"
-      }
-    },
-    {
-      "from": "agents",
-      "to": "human",
-      "label": "計画とハッシュ",
-      "type": "return"
-    },
-    {
-      "from": "human",
-      "to": "approve",
-      "label": "3 計画のハッシュに署名"
-    },
-    {
-      "from": "approve",
-      "to": "sfn",
-      "label": "承認を記録して再開"
-    },
-    {
-      "from": "sfn",
-      "to": "agents",
-      "label": "4 実装を依頼する"
-    },
-    {
-      "note": {
-        "over": [
-          "agents"
-        ],
-        "text": "実装・レビューは計画の承認者の代理"
-      }
-    },
-    {
-      "from": "agents",
-      "to": "github",
-      "label": "5 コミットと PR（2LO）"
-    },
-    {
-      "from": "github",
-      "to": "sfn",
-      "label": "PR の CI の結果",
-      "type": "return"
-    },
-    {
-      "from": "sfn",
-      "to": "approve",
-      "label": "承認を待つ（タスクトークン）"
-    },
-    {
-      "from": "approve",
-      "to": "human",
-      "label": "マージの承認を求める"
-    },
-    {
-      "from": "human",
-      "to": "approve",
-      "label": "6 コミットの SHA に署名"
-    },
-    {
-      "from": "approve",
-      "to": "github",
-      "label": "SHA を指定してマージ（3LO）"
-    },
-    {
-      "from": "approve",
-      "to": "github",
-      "label": "7 パイプラインを始める（sourceIdentity）"
-    },
-    {
-      "note": {
-        "over": [
-          "agents",
-          "github"
-        ],
-        "text": "パイプラインはマージの承認者の代理"
-      }
-    },
-    {
-      "from": "github",
-      "to": "sfn",
-      "label": "デプロイと E2E の結果",
-      "type": "return"
-    },
-    {
-      "from": "sfn",
-      "to": "agents",
-      "label": "8 報告を依頼する"
-    },
-    {
-      "note": {
-        "over": [
-          "agents"
-        ],
-        "text": "報告 AI はマージの承認者の代理。主張を CI の結果と照合"
-      }
-    }
+    { "from": "human", "to": "agents", "label": "1 会話して下書きを作る" },
+    { "from": "human", "to": "sfn", "label": "起票する" },
+    { "from": "sfn", "to": "agents", "label": "2 計画を依頼する" },
+    { "note": { "over": ["agents"], "text": "計画 AI は起票者の代理" } },
+    { "from": "agents", "to": "human", "label": "計画とハッシュ", "type": "return" },
+    { "from": "human", "to": "approve", "label": "3 計画のハッシュに署名" },
+    { "from": "approve", "to": "sfn", "label": "承認を記録して再開" },
+    { "from": "sfn", "to": "agents", "label": "4 実装を依頼する" },
+    { "note": { "over": ["agents"], "text": "実装・レビューは計画の承認者の代理" } },
+    { "from": "agents", "to": "github", "label": "パッチ → 範囲を確かめてコミット" },
+    { "from": "github", "to": "sfn", "label": "ブランチの CI の結果", "type": "return" },
+    { "note": { "over": ["agents", "github"], "text": "失敗: 修正の下書き。範囲の外なら 3 へ" } },
+    { "from": "sfn", "to": "agents", "label": "5 レビューを依頼する" },
+    { "from": "agents", "to": "sfn", "label": "レビューの結論", "type": "return" },
+    { "from": "sfn", "to": "human", "label": "6 リリース待ち", "type": "return" }
   ],
-  "note": "実線は呼び出し、破線は戻り。番号は受け入れの流れの工程。差し戻し、計画の承認の待ち、コミットサービスは省いた。"
+  "note": "実線は呼び出し、破線は戻り。番号は課題の流れの工程。差し戻しと、コミットサービスの中の手順は省いた。"
 }
