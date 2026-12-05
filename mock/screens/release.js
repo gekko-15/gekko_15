@@ -14,11 +14,13 @@
   G.views.release = (id) => {
     const r = G.find(id); if (!r) return '<p>見つからない</p>';
     const u = S.role; let body = '';
-    if (r.kind === 'rollback') body += `<div class="panel">${P.kv([['戻す先', `${r.to}（断面 <span class="mono">${G.short(r.commit)}</span>、${G.find(r.to).sigs.approve ? '提出と承認の 2 人の署名を経ている' : ''}）`], ['戻す先から今まで', G.rollbackPath(r.to).map((x) => `${x.id}: ${x.reversible === 'yes' ? 'はい' : 'いいえ'}`).join('、') || 'なし']])}</div>`;
+    if (r.kind === 'rollback') body += `<div class="panel">${P.kv([['戻す先', `${r.to}（断面 <span class="mono">${G.short(r.commit)}</span>、${G.find(r.to).sigs.approve ? '提出と承認の 2 人の署名を経ている' : ''}）`], ['戻す先から今まで', (r.path ?? G.rollbackPath(r.to)).map((x) => `${x.id}: ${x.reversible === 'yes' ? 'はい' : 'いいえ'}`).join('、') || 'なし']])}</div>`;
     if (r.needApproval) body += `<div class="banner ng">1 人では戻せない: 戻す先から今までに「失敗時に戻せる: いいえ」のリリースがある。通常の提出と承認が要る</div>`;
     if (r.kind === 'normal') body += `<div class="panel ai"><h3>◆ AI の要約: ${esc(r.since)} からの変更</h3><ul class="plain">${r.summary.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>${P.kv([['リリースする断面', `main の先頭 <span class="mono">${G.short(r.commit)}</span>（AI の推奨: 採用済みの結果をすべて含む最新の断面）`]])}</div>`;
     if (r.kind === 'import') body += `<div class="panel">${P.kv([['取り込む版', `<span class="mono">${G.short(r.commit)}</span>（gekko の外でデプロイされた）`]])}</div>`;
+    if (r.kind === 'normal') body += P.diffs(G.releaseCommits(r), `${r.since} の断面からの差分`);
     if (r.kind === 'normal') body += reversible(r, u);
+    if (r.kind === 'normal' || r.needApproval) body += P.askPanel(r); // 承認が要るリリースには、承認者が AI に尋ねる欄を置く
     if (r.state === 'draft' && (r.kind !== 'rollback' || r.needApproval)) {
       if (r.by === u) body += `<div class="row">${P.btn('submitRelease', '提出する', { arg: r.id, cls: 'seal', dis: r.kind === 'normal' && !r.reversible, title: '空欄のままでは提出できない' })}</div>`;
     }

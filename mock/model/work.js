@@ -24,40 +24,35 @@
     },
   };
   const runProfile = (w) => {
-    if (w.kind === 'cont') return [[['make', `作る AI: 足した手順「${w.plan.steps[w.plan.steps.length - 1]}」に取りかかる`], ['make', '作る AI: web/loans/LoanList.tsx を直した'], ['tool', 'MCP サーバーの run_tests を呼んだ（作業コピーを渡す）'], ['ext', 'ビルド環境（AI の外）: 依存を取得、ビルド、テスト 49 件すべて通過', 'ok'], ['check', '確かめる AI: 達成の基準 1〜3 を満たしたと判定。証拠: e2e/loans-overdue.spec.ts、e2e/extend.spec.ts、画面の確認']]];
+    if (w.kind === 'cont') return [[['make', `作る AI: 足した手順「${w.plan.steps[w.plan.steps.length - 1]}」に取りかかる`], ['make', '作る AI: web/loans/ExtendButton.tsx と api/loans.ts を直し、期限切れなら延長を断る E2E テストを e2e/extend.spec.ts に足した'], ['tool', 'MCP サーバーの run_tests を呼んだ（作業コピーを渡す）'], ['ext', 'ビルド環境（AI の外）: 依存を取得、ビルド、テスト 49 件すべて通過', 'ok'], ['check', '確かめる AI: 達成の基準 1〜3 と、足した手順を満たしたと判定。証拠: e2e/loans-overdue.spec.ts、e2e/extend.spec.ts']]];
     if (w.kind === 'fix') return [[['make', '作る AI: main の変更を系列に取り込む。衝突は web/loans/LoanList.tsx の 1 か所'], ['make', '作る AI: 両方の変更を残す形で衝突を解いた'], ['tool', 'MCP サーバーの run_tests を呼んだ'], ['ext', 'ビルド環境（AI の外）: テスト 52 件すべて通過', 'ok'], ['check', '確かめる AI: 達成の基準を満たしたと判定。証拠: テストの結果']]];
     if (w.kind === 'revert') return [[['make', '作る AI: 打ち消す対象のコミットを revert した'], ['tool', 'MCP サーバーの run_tests を呼んだ'], ['ext', 'ビルド環境（AI の外）: テストすべて通過', 'ok'], ['check', '確かめる AI: 達成の基準を満たしたと判定']]];
     const f = w.plan.files || [];
+    // 1 回目の往復で見つかる不具合。作業の中身に合わせる
+    const bug = w.id === 'W-2' ? ['1 件失敗（日本語の列名が文字化け）', '文字化けは、達成の基準 2（BOM つき UTF-8）に合わない', 'BOM を付け'] : ['1 件失敗（期限の境界の日）', '境界の日の扱いが達成の基準に合わない', '境界の日を直し'];
     return [
-      [['make', `作る AI: 手順 1「${w.plan.steps[0]}」に取りかかる`], ['make', `作る AI: ${f[0] ?? 'ファイル'} を書いた`], ['tool', 'MCP サーバーの run_tests を呼んだ（作業コピーを渡す）'], ['ext', 'ビルド環境（AI の外）: 依存を取得、ビルド、テスト 46 件中 45 件通過、1 件失敗（期限の境界の日）', 'ng'], ['check', '確かめる AI: 境界の日の扱いが達成の基準に合わない。作る AI に戻す']],
-      [['make', `作る AI: 境界の日を直し、残りの手順を進めた（${f.slice(1, 4).join('、')}）`], ['tool', 'MCP サーバーの run_tests を呼んだ'], ['ext', `ビルド環境（AI の外）: テスト ${w.id === 'W-1' ? 48 : 47} 件すべて通過`, 'ok'], ['check', '確かめる AI: 達成の基準をすべて満たしたと判定。基準ごとに、テストの名前と結果を添えた']],
+      [['make', `作る AI: 手順 1「${w.plan.steps[0]}」に取りかかる`], ['make', `作る AI: ${f[0] ?? 'ファイル'} を書いた`], ['tool', 'MCP サーバーの run_tests を呼んだ（作業コピーを渡す）'], ['ext', `ビルド環境（AI の外）: 依存を取得、ビルド、テスト 46 件中 45 件通過、${bug[0]}`, 'ng'], ['check', `確かめる AI: ${bug[1]}。作る AI に戻す`]],
+      [['make', `作る AI: ${bug[2]}、残りの手順を進めた（${f.slice(1, 4).join('、')}）${w.id === 'W-1' ? '。延長のボタンは、貸し出しのすべての行に出す' : ''}`], ['tool', 'MCP サーバーの run_tests を呼んだ'], ['ext', `ビルド環境（AI の外）: テスト ${w.id === 'W-1' ? 48 : 47} 件すべて通過`, 'ok'], ['check', '確かめる AI: 達成の基準をすべて満たしたと判定。基準ごとに、テストの名前と結果を添えた']],
     ];
   };
-  G.recommendBundles = (user) => {
-    const free = S.changes.filter((c) => c.by === user && !c.withdrawn && G.changeState(c).st === '未着手');
-    const ids = free.map((c) => c.id); const out = [];
-    if (ids.includes('C-1') && ids.includes('C-2')) out.push({ changes: ['C-1', 'C-2'], series: null, why: 'どちらも貸し出しの一覧と期限を触る。別々にすると同じファイルでぶつかる', rec: true });
-    if (ids.includes('C-3')) out.push({ changes: ['C-3'], series: 'S-0', why: '系列「記録の画面」の採用済みの結果（絞り込み）の上に作ると、絞り込みの結果をそのまま書き出せる', rec: true });
-    for (const id of ids) if (!out.some((o) => o.changes.includes(id))) out.push({ changes: [id], series: null, why: '単独で進められる', rec: false });
-    if (ids.includes('C-1') && ids.includes('C-2')) out.push({ changes: ['C-1'], series: null, why: '一覧だけ先に出せるが、期限の延長で同じ画面をもう一度触る', rec: false });
-    return out;
-  };
+  // 計画を写して起こすとき（続きの作業、直す作業）は、元の下書きの AI の指摘を持ち込まない
   G.mkWork = (user, changes, seriesId, opts = {}) => {
     const p = PLANS[changes[0]] || { title: G.find(changes[0])?.title ?? '作業', purpose: '', goal: '', done: [], cutoff: { cost: 6, time: 90, rounds: 5 }, steps: [], files: [] };
     let s = seriesId ? G.series(seriesId) : null;
     if (!s) { s = { id: nid('S'), by: user, name: p.title, adopted: [], base: G.head(), abandoned: null }; S.series.push(s); }
     const w = { id: nid('W'), title: p.title, changes, basis: opts.basis ?? null, by: user, series: s.id, state: 'draft', from: opts.from ?? null, kind: opts.kind ?? 'normal',
       plan: { purpose: p.purpose, goal: p.goal, done: [...p.done], cutoff: { ...p.cutoff }, steps: [...p.steps], start: { commit: seriesHead(s), agent: 'worker 1.4.0' }, files: p.files, migration: p.migration },
-      warn: p.warn ? { ...p.warn } : null, sigs: {}, log: [], meter: { cost: 0, time: 0, rounds: 0 }, stop: null, result: null };
+      warn: p.warn && !opts.plan ? { ...p.warn } : null, sigs: {}, log: [], meter: { cost: 0, time: 0, rounds: 0 }, stop: null, result: null };
     Object.assign(w.plan, opts.plan || {});
     if (opts.title) w.title = opts.title;
     S.works.push(w); hist(w, user, 'AI の下書きで起こした');
+    if (!opts.plan && !opts.kind) G.startPlanTalk(w); // 計画を AI との会話で詰める（model/plan.js）
     return w;
   };
   G.fixWarn = (wid, k) => {
-    const w = G.find(wid); const o = w.warn.opts[k];
+    const w = G.find(wid);
     if (k === 0) w.plan.done[w.warn.idx] = '期限切れの行が、色だけに頼らず記号と文字でも分かる'; else w.plan.done.splice(w.warn.idx, 1);
-    hist(w, S.role, `AI の指摘に答えた: ${o[0]}`); w.warn = null;
+    w.warn = null; // 記録は、計画の会話の答え（model/plan.js）として残す
   };
   const planHash = (p) => sha(JSON.stringify([p.purpose, p.goal, p.done]), 16);
   G.workSys = (w, phase) => {
@@ -74,8 +69,9 @@
   };
   G.submitWork = (wid) => {
     const w = G.find(wid);
+    if (!G.planDone(w)) { toast('計画の項目を AI と確かめ終えてから提出する', true); return; }
     G.askSign({ kind: 'workSubmit', title: `${w.id} を提出する`, targetId: w.id, checklist: 'workSubmit', system: G.workSys(w, 'submit'),
-      target: [['計画のハッシュ', planHash(w.plan)], ['出発のコミット', G.short(w.plan.start.commit)], ['エージェントの版', w.plan.start.agent], ...(w.from ? [['引き継ぐ差分', w.from.diff]] : [])],
+      target: [['計画のハッシュ', planHash(w.plan)], ['出発のコミット', G.short(w.plan.start.commit)], ['エージェントの版', w.plan.start.agent], ...(w.from ? [['元の作業の差分', w.from.diff]] : [])],
       onSign: (id) => { w.sigs.submit = id; w.state = 'submitted'; hist(w, S.role, '提出した（署名）', 'seal'); } });
   };
   G.approveWork = (wid) => {
@@ -98,9 +94,14 @@
         t += 700;
         G.later(t, () => {
           if (w.run !== run || w.state !== 'running') return;
+          if (cutoff && w.meter.cost > lim.cost) return;
           adv(2); w.log.push({ at: clock(), who, text, res });
-          if (li === round.length - 1) {
-            w.meter.rounds += 1; w.meter.cost = +(w.meter.cost + (cutoff ? 4.4 : (w.kind === 'cont' ? 1.1 : 2.3))).toFixed(1); w.meter.time += 14;
+          // 打ち切りの分岐では、費用を 1 行ごとに数え、往復の途中でも上限を超えたら止める
+          if (cutoff) w.meter.cost = +(w.meter.cost + 1.1).toFixed(1);
+          if (li === round.length - 1 || (cutoff && w.meter.cost > lim.cost)) {
+            if (li === round.length - 1) w.meter.rounds += 1;
+            if (!cutoff) w.meter.cost = +(w.meter.cost + (w.kind === 'cont' ? 1.1 : 2.3)).toFixed(1);
+            w.meter.time += 14;
             if (w.meter.cost > lim.cost || w.meter.rounds > lim.rounds || w.meter.time > lim.time) {
               w.log.push({ at: clock(), who: 'watch', text: `見張り役（AI の外）: 費用の見積もり $${w.meter.cost} が、打ち切りの基準 $${lim.cost} を超えた。作業を止めた`, res: 'ng' });
               w.stop = { kind: 'cutoff', text: `打ち切りの基準（費用 $${lim.cost}）に当たった。判定: AI の外の見張り役` }; w.state = 'review'; w.run = null;
@@ -120,7 +121,7 @@
     });
   };
   G.interrupt = (wid) => {
-    const w = G.find(wid);
+    const w = G.find(wid); if (w.state !== 'running') { G.u.toast('動いていない作業は、中断できない', true); return; }
     G.askSign({ kind: 'interrupt', title: `${w.id} を中断する`, targetId: w.id, reason: 'interrupt', target: [['作業チケット', w.id], ['いまの往復', `${w.meter.rounds} 回目`]],
       onSign: (id) => { w.sigs.interrupt = id; w.run = null; w.state = 'review'; w.stop = { kind: 'interrupt', text: `${S.role} が中断した（理由: ${G.sig(id).reason}）` }; w.result = { commit: null, files: (w.plan.files || []).slice(0, 1), lines: 12, tests: '未実行', partial: true }; hist(w, S.role, '中断した（署名）', 'seal'); } });
   };
@@ -139,34 +140,45 @@
   };
   G.discard = (wid) => {
     const w = G.find(wid);
-    G.askReason({ title: `${w.id} の結果を捨てる`, reason: 'discard', targetId: w.id, onSign: ({ reason }) => { w.state = 'discarded'; w.discard = { reason, by: S.role, at: clock() }; hist(w, S.role, `捨てた: ${reason}`); } });
+    G.askReason({ title: `${w.id} の結果を捨てる`, reason: 'discard', targetId: w.id, reasonPick: w.stop?.kind === 'cutoff' ? 'やり直したほうが早い' : '方針が違う', onSign: ({ reason }) => { w.state = 'discarded'; w.discard = { reason, by: S.role, at: clock() }; hist(w, S.role, `捨てた: ${reason}`); } });
   };
   G.abandon = (sid) => {
     const s = G.series(sid);
     G.askReason({ title: `系列「${s.name}」を放棄する`, reason: 'abandon', targetId: sid, onSign: ({ reason }) => { s.abandoned = { reason, by: S.role, at: clock() }; } });
   };
-  // 引き継ぎ: 読むだけの項目を写し、手順とメモだけを直す
-  G.startCont = (wid) => { const w = G.find(wid); S.cont = { from: wid, add: w.id === 'W-1' ? '期限切れの印を、色だけでなく記号（⚠）と文字でも示す' : '指摘の箇所を直す', memo: '採用の前に、印の見え方だけ直したい', judged: null }; G.later(900, () => { if (S.cont) S.cont.judged = { ok: true, text: '範囲内。足した手順は、達成の基準 3「色だけに頼らず記号と文字でも分かる」を満たす見せ方の直しにとどまり、新しい機能やファイルの種類を足さない' }; }); };
+  // 続きの作業: 読むだけの項目を写し、手順とメモだけを直す
+  G.startCont = (wid) => { const w = G.find(wid); S.cont = { from: wid, add: w.id === 'W-1' ? '期限切れの貸し出しでは、延長のボタンを出さず、API も延長を断る' : '指摘の箇所を直す', memo: w.id === 'W-1' ? 'レビューで、期限切れの行にも延長のボタンが出ているのを見つけた。達成の基準には書いていなかったが、期限切れの後に延ばせてしまう' : '採用の前に、指摘の箇所だけ直したい', judged: null }; G.judgeCont(); };
+  // 足した手順が目的の範囲内かを、AI が判定する。手順を書き換えるたびに判定し直す。モックでは「予告」を含む手順を範囲外とする
+  G.judgeCont = () => {
+    if (!S.cont) return; S.cont.judged = null; const add = S.cont.add;
+    G.later(900, () => {
+      if (!S.cont || S.cont.add !== add) return;
+      S.cont.judged = /予告/.test(add)
+        ? { ok: false, text: '範囲外。期限の前の予告は、目的（期限切れを一覧で分かるようにする、利用者が期限を延ばせる）に含まれない新しい機能。目的を変えて、提出と承認に移るのを推奨する' }
+        : { ok: true, text: '範囲内。足した手順は、目的の「利用者が自分で返却の期限を延ばせる」の条件を直すだけで、触るのは同じファイル（延長のボタンと API）。新しい機能やファイルの種類を足さない' };
+    });
+  };
   G.contSys = (w) => { const used = w.meter; const c = w.plan.cutoff; return [[`目的、目標、達成の基準が元の承認と同じ（ハッシュ ${G.short(planHash(w.plan))}）`, true], [`打ち切りの基準の残りに収まる（費用の残り $${(c.cost - used.cost).toFixed(1)}、往復の残り ${c.rounds - used.rounds}）`, c.cost - used.cost > 0 && c.rounds - used.rounds > 0]]; };
   G.signCont = () => {
+    if (!S.cont?.judged?.ok) { G.u.toast('範囲外の手順は、開発者の署名だけでは続けられない。「目的を変える」で提出と承認に移る', true); return; }
     const w = G.find(S.cont.from); const add = S.cont.add;
-    G.askSign({ kind: 'cont', title: `${w.id} を引き継いで続ける`, targetId: w.id, checklist: 'cont', prev: w.sigs.approve, system: G.contSys(w),
-      target: [['元の承認', `${G.sig(w.sigs.approve).by} の承認の署名につなぐ`], ['足した手順', add], ['引き継ぐ差分', sha(w.id + 'wip', 16)]],
+    G.askSign({ kind: 'cont', title: `${w.id} の続きを作業させる`, targetId: w.id, checklist: 'cont', prev: w.sigs.approve, system: G.contSys(w),
+      target: [['元の承認', `${G.sig(w.sigs.approve).by} の承認の署名につなぐ`], ['足した手順', add], ['元の作業の差分', sha(w.id + 'wip', 16)]],
       onSign: (id) => {
         const c = w.plan.cutoff;
-        const n = G.mkWork(S.role, w.changes, w.series, { kind: 'cont', from: { work: w.id, diff: sha(w.id + 'wip', 16), memo: S.cont.memo }, title: w.title + '（引き継ぎ）',
+        const n = G.mkWork(S.role, w.changes, w.series, { kind: 'cont', from: { work: w.id, diff: sha(w.id + 'wip', 16), memo: S.cont.memo }, title: w.title + '（続き）',
           plan: { purpose: w.plan.purpose, goal: w.plan.goal, done: [...w.plan.done], steps: [...w.plan.steps, add], cutoff: { cost: +(c.cost - w.meter.cost).toFixed(1), time: c.time - w.meter.time, rounds: c.rounds - w.meter.rounds }, files: w.plan.files, migration: w.plan.migration } });
         n.state = 'approved'; n.sigs.cont = id; n.approvedBy = w.sigs.approve; w.state = 'inherited'; w.next = n.id; S.cont = null;
-        hist(n, S.role, '範囲内の引き継ぎとして署名した（承認者を待たない）', 'seal'); hist(w, S.role, `${n.id} に引き継いだ`);
+        hist(n, S.role, '範囲内の続きの作業として署名した（承認者を待たない）', 'seal'); hist(w, S.role, `${n.id} で続きの作業を始めた`);
         hist(n, 'IdP', '元の承認と開発者の署名がそろったので、作業のエージェントにトークンを発行した');
         G.startRun(n); S.route = 'work'; S.arg = n.id;
       } });
   };
   G.changePurpose = () => { // 目的を変える: 提出と承認の流れに移る
     const w = G.find(S.cont.from);
-    const n = G.mkWork(S.role, w.changes, w.series, { kind: 'normal', from: { work: w.id, diff: sha(w.id + 'wip', 16), memo: S.cont.memo }, title: w.title + '（目的を変えて引き継ぎ）',
-      plan: { purpose: w.plan.purpose + '。あわせて、期限の 3 日前に一覧で予告する', goal: w.plan.goal, done: [...w.plan.done, '期限の 3 日前の行に予告の印が出る E2E テストが通る'], steps: [...w.plan.steps, '期限の 3 日前の予告を足す'], cutoff: { ...w.plan.cutoff }, files: w.plan.files, migration: w.plan.migration } });
-    w.state = 'inherited'; w.next = n.id; S.cont = null; hist(w, S.role, `${n.id} に、目的を変えて引き継いだ`);
+    const n = G.mkWork(S.role, w.changes, w.series, { kind: 'normal', from: { work: w.id, diff: sha(w.id + 'wip', 16), memo: S.cont.memo }, title: w.title + '（目的を変えた続き）',
+      plan: { purpose: w.plan.purpose + '。あわせて、期限の 3 日前に一覧で予告する', goal: w.plan.goal, done: [...w.plan.done, '期限の 3 日前の行に予告の印が出る E2E テストが通る'], steps: [...w.plan.steps, S.cont.add], cutoff: { ...w.plan.cutoff }, files: w.plan.files, migration: w.plan.migration } });
+    w.state = 'inherited'; w.next = n.id; S.cont = null; hist(w, S.role, `${n.id} で、目的を変えて続きの作業を始めた`);
     S.route = 'work'; S.arg = n.id;
   };
 })(window.G);

@@ -7,7 +7,7 @@
     if (S.flags.ext && !S.flags.extDone) {
       S.flags.extDone = true;
       const e1 = addCommit('e1', '一覧の日付の書式を直す', { kind: 'ext' }, [G.head()]);
-      S.externals.push({ id: nid('E'), kind: 'pr', title: 'PR #41 一覧の日付の書式を直す', author: 'outside-dev（GitHub の作者の表示。自己申告）', commit: e1, state: 'open', files: ['web/loans/LoanList.tsx'], lines: 6 });
+      S.externals.push({ id: nid('E'), kind: 'pr', title: 'PR #41 一覧の日付の書式を直す', author: 'outside-dev（GitHub の作者の表示。自己申告）', commit: e1, state: 'open', files: ['web/common/formatDate.ts'], lines: 6 });
       const e2 = addCommit('e2', '試しのブランチ', { kind: 'ext' }, [G.head()]);
       S.externals.push({ id: nid('E'), kind: 'pr', title: 'ブランチ try-dark-theme（PR なし）', author: 'outside-dev（自己申告）', commit: e2, state: 'open', files: ['web/theme.css'], lines: 120 });
       const d1 = addCommit('d1', '設定の値を直接直した', { kind: 'direct' }, [G.head()]);

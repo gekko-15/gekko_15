@@ -11,18 +11,23 @@
   <!-- 裏側を持たないモック。台本で動く。本番のコードには使い回さない。
        読み込みの順: 定義 → 状態と署名 → チケットごとの遷移 → 画面 → 台本 → 起動 -->
   <header class="top" id="top"></header>
-  <div class="shell"><main id="view"></main><aside class="guide" id="guide"></aside></div>
+  <main id="view"></main>
+  <!-- モックの操作（台本、演じる人）。アプリの画面の外に浮かべ、本物の画面の配置を崩さない -->
+  <div id="dock"></div>
   <div id="layer"></div>
   <script src="data.js"></script>
   <script src="core.js"></script>
   <script src="model/change.js"></script>
   <script src="model/work.js"></script>
+  <script src="model/plan.js"></script>
   <script src="model/reconcile.js"></script>
   <script src="model/merge.js"></script>
   <script src="model/release.js"></script>
   <script src="model/external.js"></script>
   <script src="model/audit.js"></script>
   <script src="screens/common.js"></script>
+  <script src="screens/ask.js"></script>
+  <script src="screens/home.js"></script>
   <script src="screens/talk.js"></script>
   <script src="screens/tickets.js"></script>
   <script src="screens/work.js"></script>

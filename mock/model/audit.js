@@ -27,9 +27,10 @@
           let cur = w; const ws = [];
           while (cur) { ws.push(cur); cur = cur.from ? G.find(cur.from.work) : null; }
           for (const x of ws) {
-            const k4 = { lv: 4, title: `${x.id}「${x.title}」 出発 ${G.short(x.plan.start.commit)}、エージェント ${x.plan.start.agent}${x.basis ? `、根拠 ${x.basis}` : ''}`, sigs: [sigLine(x.sigs.submit, '提出'), sigLine(x.sigs.approve, '承認'), sigLine(x.sigs.cont, '範囲内の引き継ぎ（元の承認につなぐ）'), sigLine(x.sigs.interrupt, '中断')].filter(Boolean), kids: [] };
+            const k4 = { lv: 4, title: `${x.id}「${x.title}」 出発 ${G.short(x.plan.start.commit)}、エージェント ${x.plan.start.agent}${x.basis ? `、根拠 ${x.basis}` : ''}${x.from ? `。${x.from.work} の結果の続き（下の段）` : ''}`, sigs: [sigLine(x.sigs.submit, '提出'), sigLine(x.sigs.approve, '承認'), sigLine(x.sigs.cont, '範囲内の続きの作業（元の承認につなぐ）'), sigLine(x.sigs.interrupt, '中断')].filter(Boolean), kids: [] };
             wn.kids.push(k4);
-            for (const cid of x.changes) { const ch = G.find(cid); k4.kids.push({ lv: 5, title: `${cid}「${ch.title}」 起票 ${ch.by}、${ch.at}`, sigs: [], note: ch.conv ? `きっかけの会話: 「${S.conv[ch.conv.user][Math.max(0, ch.conv.idx - 1)]?.text ?? ''}」` : 'きっかけの会話: 物語の前に起票', kids: [] }); }
+            if (x.from) continue; // 変更チケットは、続きの作業の元の作業の下に 1 度だけ出す
+            for (const cid of x.changes) { const ch = G.find(cid); k4.kids.push({ lv: 5, title: `${cid}「${ch.title}」 起票 ${ch.by}、${ch.at}`, sigs: [], note: ch.conv ? `きっかけの会話: 「${S.conv[ch.conv.user][ch.conv.idx]?.text ?? ''}」` : 'きっかけの会話: 物語の前に起票', kids: [] }); }
           }
         } else if (cm.from.kind === 'ext' || cm.from.kind === 'direct') {
           const e = S.externals.find((x) => x.commit === c);

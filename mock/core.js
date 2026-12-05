@@ -30,15 +30,19 @@
   G.head = () => S.main[S.main.length - 1];
   const seriesHead = (s) => s.adopted.length ? s.adopted[s.adopted.length - 1] : s.base;
 
-  // ---------- 署名（passkey）。auto のときは推奨の答えで即座に署名する ----------
+  // ---------- 署名（passkey）。auto（代わりに押す、自己試験、ほかの人の自動の手）のときだけ、推奨の答えで即座に署名する。人の画面には、推奨の答えで署名するボタンを置かない ----------
   // spec: { kind, title, target: [[k, v]], checklist, reason, yesno, system: [[label, ok]], onSign(sigId) }
+  const dkey = (m) => `${m.kind ?? m.reason}|${m.targetId ?? m.title}`;
+  const draft = (spec) => S.signDraft?.[dkey(spec)];
   G.askSign = (spec) => {
     const cl = spec.checklist ? G.CHECKLISTS[spec.checklist].items : [];
-    S.modal = { ...spec, answers: cl.map(() => null), reasonSel: null, reasonText: '' };
+    const d = draft(spec); // 閉じる前に選んだ答え（同じチケットの同じ署名なら戻す）
+    S.modal = { ...spec, answers: d?.answers ?? cl.map(() => null), reasonSel: d?.reasonSel ?? null, reasonText: d?.reasonText ?? '' };
     if (G.auto) G.confirmSign(true);
   };
   G.askReason = (spec) => { // 署名を求めない記録: 理由だけを選ぶ
-    S.modal = { ...spec, record: true, reasonSel: null, reasonText: '' };
+    const d = draft(spec);
+    S.modal = { ...spec, record: true, reasonSel: d?.reasonSel ?? null, reasonText: d?.reasonText ?? '' };
     if (G.auto) G.confirmSign(true);
   };
   G.confirmSign = (useRec) => {
@@ -47,14 +51,15 @@
     if (useRec) { m.answers = cl.map((i) => i.rec); if (m.reason) m.reasonSel = m.reasonPick ?? G.REASONS[m.reason].opts[0]; }
     if (m.answers?.some((a) => a == null) || (m.reason && !m.reasonSel)) { toast('すべての項目に答えてください', true); return; }
     if ((m.system || []).some(([, ok]) => !ok)) { toast('システムの確認を満たさないので、署名できない', true); return; }
-    S.modal = null;
+    if (m.answers?.some((a) => a === 'いいえ')) { toast('「いいえ」の項目があるので、署名できない（決まり F）。直してから、もう一度署名する', true); return; } // 項目は、どれも署名の前に満たすべきこと
+    S.modal = null; if (S.signDraft) delete S.signDraft[dkey(m)];
     if (m.record) { m.onSign({ reason: m.reasonSel, note: m.reasonText }); return; }
     const answers = [...(m.yesno ? [[m.yesno[0], m.yesno[1]]] : []), ...cl.map((i, k) => [i.q, m.answers[k]])];
     const s = { id: 'sig-' + (S.ledger.length + 1), kind: m.kind, by: S.role, at: clock(), target: m.targetId, hash: sha(m.kind + S.role + m.targetId + JSON.stringify(m.target) + S.clock, 16), answers, prev: m.prev ?? null, reason: m.reasonSel ?? null };
     S.ledger.push(s);
     m.onSign(s.id, s);
   };
-  G.cancelSign = () => { S.modal = null; };
+  G.cancelSign = () => { const m = S.modal; if (m) (S.signDraft ??= {})[dkey(m)] = { answers: m.answers, reasonSel: m.reasonSel, reasonText: m.reasonText }; S.modal = null; };
 
   // ---------- 共通の段の流れ ----------
   const runPipe = (o, stages, failAt, done) => {
