@@ -15,22 +15,22 @@
     const r = { id: nid('R'), kind: 'normal', by: user, state: 'draft', commit: G.head(), reversible: null, sigs: {}, pipe: [],
       proposal: S.flags.noMigration ? 'yes' : (mig.length ? 'no' : 'yes'), evidence: S.flags.noMigration ? [] : mig,
       summary: changes.map((id) => `${id} ${G.find(id).title}`), since: prev.id };
-    S.releases.push(r); hist(r, user, 'AI の下書きで起こした');
+    S.releases.push(r); hist(r, user, 'AI の下書きで作成した');
     return r;
   };
   G.setReversible = (rid, v) => { const r = G.find(rid); r.reversible = v; };
-  const relSys = (r) => [[r.kind === 'import' ? `版のコミット ${G.short(r.commit)} が main にある（ないときは、外のブランチの変更として先に取り込んでマージする）` : `断面 ${G.short(r.commit)} が main にある`, S.main.includes(r.commit)], ['突き合わせ: main に直接入った知らない変更がない', !G.blocked()], ['「失敗時に戻せる」が答えてある', !!r.reversible]];
+  const relSys = (r) => [[r.kind === 'import' ? `バージョンのコミット ${G.short(r.commit)} が main にある（ないときは、外のブランチの変更として先に取り込んでマージする）` : `スナップショット ${G.short(r.commit)} が main にある`, S.main.includes(r.commit)], ['突き合わせ: main に直接入った知らない変更がない', !G.blocked()], ['「失敗時に戻せる」が答えてある', !!r.reversible]];
   G.submitRelease = (rid) => {
     const r = G.find(rid);
     if (!r.reversible) { toast('「失敗時に戻せる」が空欄のままでは提出できない', true); return; }
     G.askSign({ kind: 'relSubmit', title: `${r.id} を提出する`, targetId: r.id, checklist: 'relSubmit', yesno: ['失敗時に戻せる', r.reversible === 'yes' ? 'はい' : 'いいえ'], system: relSys(r),
-      target: [['リリースする断面', G.short(r.commit)], ['失敗時に戻せる', r.reversible === 'yes' ? 'はい' : 'いいえ']],
+      target: [['リリースするスナップショット', G.short(r.commit)], ['失敗時に戻せる', r.reversible === 'yes' ? 'はい' : 'いいえ']],
       onSign: (id) => { r.sigs.submit = id; r.state = 'submitted'; hist(r, S.role, '提出した（署名）', 'seal'); } });
   };
   G.approveRelease = (rid) => {
     const r = G.find(rid);
     G.askSign({ kind: 'relApprove', title: `${r.id} を承認する`, targetId: r.id, checklist: 'relApprove', prev: r.sigs.submit, system: [...relSys(r), ['中身が提出のときと同じ', true]],
-      target: [['提出の署名', `${G.sig(r.sigs.submit).by}、${G.sig(r.sigs.submit).at}`], ['リリースする断面', G.short(r.commit)], ['失敗時に戻せる', r.reversible === 'yes' ? 'はい' : 'いいえ']],
+      target: [['提出の署名', `${G.sig(r.sigs.submit).by}、${G.sig(r.sigs.submit).at}`], ['リリースするスナップショット', G.short(r.commit)], ['失敗時に戻せる', r.reversible === 'yes' ? 'はい' : 'いいえ']],
       onSign: (id, s) => {
         if (G.sig(r.sigs.submit).by === S.role) { s.rejected = '提出した人と同じ人の承認'; toast(`受け付けなかった: ${r.id} を提出したのは ${S.role} なので、承認できない`, true); return; }
         r.sigs.approve = id; r.state = 'running'; hist(r, S.role, '承認した（署名）', 'seal'); G.runRelease(r);
@@ -38,18 +38,19 @@
   };
   G.runRelease = (r) => {
     const prev = lastDone(); const fail = S.flags.relFail && r.kind === 'normal';
-    const stages = ['実行の直前の突き合わせ', 'デプロイ（宣言の手順）', '動いている版を確かめる'];
-    if (fail) stages.push(`${prev.id} の断面に戻す（宣言の戻し方）`);
+    r.was = { ...S.running }; // 切り替える前に動いていたバージョン（結果の報告に書く。gekko の外でデプロイされたバージョンのこともある）
+    const stages = ['実行の直前の突き合わせ', 'デプロイ（設定ファイルの手順）', '動いているバージョンを確かめる'];
+    if (fail) stages.push(`${prev.id} のスナップショットに戻す（設定ファイルの戻し方）`);
     runPipe(r, stages, fail ? [2, 'ヘルスチェックが 5 回続けて失敗した'] : null, (ok) => {
       if (!ok) {
         r.pipe[3].st = 'run';
-        G.later(900, () => { r.pipe[3].st = 'done'; r.state = 'failed'; S.running = { release: prev.id, commit: prev.commit }; hist(r, 'パイプライン', `失敗した。${prev.id} の断面に自動で戻した`, 'ng');
-          r.report = `AI の報告: 失敗した段は「動いている版を確かめる」。新しい版は起動したが、貸し出しの一覧の API が 500 を返した（延長の回数の列がない）。データの移行の段が宣言にないことが原因の見込み。パイプラインが ${prev.id} に戻し、いまは ${prev.id} が動いている。移行は走っていないので、戻してもデータは失われていない。次は、設定で宣言の手順にデータの移行の段を足してから、もう一度リリースチケットを作る。`; });
+        G.later(900, () => { r.pipe[3].st = 'done'; r.state = 'failed'; S.running = { release: prev.id, commit: prev.commit }; hist(r, 'パイプライン', `失敗した。${prev.id} のスナップショットに自動で戻した`, 'ng');
+          r.report = `AI の報告: 失敗したステップは「動いているバージョンを確かめる」。新しいバージョンは起動したが、貸し出しの一覧の API が 500 を返した（延長の回数の列がない）。データの移行のステップが設定ファイルにないことが原因の見込み。パイプラインが ${prev.id} に戻し、いまは ${prev.id} が動いている。移行は走っていないので、戻してもデータは失われていない。次は、設定ファイルの手順にデータの移行のステップを足してから、もう一度リリースチケットを作る。`; });
         return;
       }
       r.state = 'done'; S.running = { release: r.id, commit: r.commit };
       if (r.ext) G.find(r.ext).state = 'imported';
-      hist(r, 'パイプライン', 'デプロイした'); r.report = r.kind === 'rollback' ? `AI の報告: ${r.to} の断面に戻した。動いている版を確かめた。${(r.path || []).some((x) => x.reversible !== 'yes') ? 'データの移行で足した延長の回数の列は、データベースに残っている。' + r.to + ' の版はこの列を読まないので、そのまま動く。もう一度出すときは、列が残っている前提で移行を書き直す。' : ''}` : `AI の報告: デプロイし、動いている版が ${G.short(r.commit)} であることを確かめた。${r.reversible === 'no' ? 'データの移行（延長の回数の列）を含むので、この版より前へ 1 人では戻せない。' : ''}`;
+      hist(r, 'パイプライン', 'デプロイした'); r.report = r.kind === 'rollback' ? `AI の報告: ${r.to} のスナップショットに戻した。動いているバージョンを確かめた。${(r.path || []).some((x) => x.reversible !== 'yes') ? 'データの移行で足した延長の回数の列は、データベースに残っている。' + r.to + ' のバージョンはこの列を読まないので、そのまま動く。もう一度出すときは、列が残っている前提で移行を書き直す。' : ''}` : `AI の報告: デプロイし、動いているバージョンが ${G.short(r.commit)} であることを確かめた。${r.reversible === 'no' ? 'データの移行（延長の回数の列）を含むので、このバージョンより前へ 1 人では戻せない。' : ''}`;
     });
   };
   // 戻すリリース: 戻す先から今までが、すべて「はい」なら 1 人で
@@ -61,10 +62,10 @@
   G.rollbackAlone = (toId) => G.rollbackPath(toId).every((r) => r.reversible === 'yes');
   G.rollback = (toId) => {
     const to = G.find(toId); const path = G.rollbackPath(toId); const alone = G.rollbackAlone(toId);
-    const r = { id: nid('R'), kind: 'rollback', to: toId, by: S.role, state: 'draft', commit: to.commit, reversible: to.reversible, sigs: {}, pipe: [], summary: [`${toId} の断面に戻す`], proposal: to.reversible, path: path.map((x) => ({ id: x.id, reversible: x.reversible })) };
+    const r = { id: nid('R'), kind: 'rollback', to: toId, by: S.role, state: 'draft', commit: to.commit, reversible: to.reversible, sigs: {}, pipe: [], summary: [`${toId} のスナップショットに戻す`], proposal: to.reversible, path: path.map((x) => ({ id: x.id, reversible: x.reversible })) };
     S.releases.push(r);
     if (!alone) { hist(r, 'システム', `1 人では戻せない: ${path.filter((x) => x.reversible !== 'yes').map((x) => x.id).join('、')} が「失敗時に戻せる: いいえ」。通常の提出と承認が要る`, 'ng'); r.needApproval = true; S.route = 'release'; S.arg = r.id; return r; }
-    G.askSign({ kind: 'rollback', title: `${toId} の断面に戻す`, targetId: r.id, checklist: 'rollback', system: [[`${toId} は gekko がリリースした断面`, true], [`戻す先から今まで（${path.map((x) => x.id).join('、') || 'なし'}）が、すべて「失敗時に戻せる: はい」`, alone]],
+    G.askSign({ kind: 'rollback', title: `${toId} のスナップショットに戻す`, targetId: r.id, checklist: 'rollback', system: [[`${toId} は gekko がリリースしたスナップショット`, true], [`戻す先から今まで（${path.map((x) => x.id).join('、') || 'なし'}）が、すべて「失敗時に戻せる: はい」`, alone]],
       target: [['戻す先のリリース', `${toId}（${G.short(to.commit)}）`], ['戻す先の承認', `${G.sig(to.sigs.approve)?.by ?? '—'} の署名`]],
       onSign: (id) => { r.sigs.rollback = id; r.state = 'running'; hist(r, S.role, '1 人の署名で戻した（例外 2）', 'seal'); hist(r, 'IdP', '戻す先の承認と開発者の署名がそろい、途中がすべて「はい」なので、パイプラインにトークンを発行した'); G.runRelease(r); } });
     S.route = 'release'; S.arg = r.id;

@@ -1,4 +1,4 @@
-// 状態、時間、署名、共通の道具。チケットごとの遷移は model/、画面は screens/、台本は script.js。
+// 状態、時間、署名、共通のユーティリティ。チケットごとの遷移は model/、画面は screens/、台本は script.js。
 (function (G) {
   const { esc, sha } = G;
   const S = G.state = {};
@@ -16,7 +16,7 @@
 
   G.reset = () => { Q = []; now = 0; for (const k of Object.keys(S)) delete S[k]; Object.assign(S, G.seed()); };
 
-  // ---------- 小さな道具 ----------
+  // ---------- 小さなユーティリティ ----------
   const nid = (p) => `${p}-${++S.seq[p]}`;
   G.find = (id) => S.changes.find((x) => x.id === id) || S.works.find((x) => x.id === id) || S.merges.find((x) => x.id === id) || S.releases.find((x) => x.id === id) || S.externals.find((x) => x.id === id);
   G.series = (id) => S.series.find((x) => x.id === id);
@@ -30,19 +30,19 @@
   G.head = () => S.main[S.main.length - 1];
   const seriesHead = (s) => s.adopted.length ? s.adopted[s.adopted.length - 1] : s.base;
 
-  // ---------- 署名（passkey）。auto（代わりに押す、自己試験、ほかの人の自動の手）のときだけ、推奨の答えで即座に署名する。人の画面には、推奨の答えで署名するボタンを置かない ----------
+  // ---------- 署名（passkey）。auto（代わりに押す、自己試験、ほかの人の自動のステップ）のときだけ、推奨の答えで即座に署名する。人の画面には、推奨の答えで署名するボタンを置かない ----------
   // spec: { kind, title, target: [[k, v]], checklist, reason, yesno, system: [[label, ok]], onSign(sigId) }
   const dkey = (m) => `${m.kind ?? m.reason}|${m.targetId ?? m.title}`;
   const draft = (spec) => S.signDraft?.[dkey(spec)];
   G.askSign = (spec) => {
     const cl = spec.checklist ? G.CHECKLISTS[spec.checklist].items : [];
     const d = draft(spec); // 閉じる前に選んだ答え（同じチケットの同じ署名なら戻す）
-    S.modal = { ...spec, answers: d?.answers ?? cl.map(() => null), reasonSel: d?.reasonSel ?? null, reasonText: d?.reasonText ?? '' };
+    S.modal = { ...spec, at: `${S.role}:${S.route}/${S.arg}`, answers: d?.answers ?? cl.map(() => null), reasonSel: d?.reasonSel ?? null, reasonText: d?.reasonText ?? '' };
     if (G.auto) G.confirmSign(true);
   };
   G.askReason = (spec) => { // 署名を求めない記録: 理由だけを選ぶ
     const d = draft(spec);
-    S.modal = { ...spec, record: true, reasonSel: d?.reasonSel ?? null, reasonText: d?.reasonText ?? '' };
+    S.modal = { ...spec, at: `${S.role}:${S.route}/${S.arg}`, record: true, reasonSel: d?.reasonSel ?? null, reasonText: d?.reasonText ?? '' };
     if (G.auto) G.confirmSign(true);
   };
   G.confirmSign = (useRec) => {
@@ -61,7 +61,7 @@
   };
   G.cancelSign = () => { const m = S.modal; if (m) (S.signDraft ??= {})[dkey(m)] = { answers: m.answers, reasonSel: m.reasonSel, reasonText: m.reasonText }; S.modal = null; };
 
-  // ---------- 共通の段の流れ ----------
+  // ---------- 共通のステップの流れ ----------
   const runPipe = (o, stages, failAt, done) => {
     o.pipe = stages.map((n) => ({ n, st: 'wait', out: '' })); let t = 0;
     for (let i = 0; i < stages.length; i++) {
@@ -77,6 +77,27 @@
   };
   const lastDone = () => [...S.releases].reverse().find((r) => r.state === 'done' && r.kind !== 'import');
 
-  // 分けたファイルが使う共通の道具
+  // ---------- 取得（バックグラウンドで動くものは、画面が取りに行った時点の値で見せる） ----------
+  // AI の作業はアプリと別の隔離された場所で、パイプラインは Step Functions や CodeBuild で動く。画面は、アプリの API を通して取りに行くしかない。
+  // 取りに行くのは、画面を開いたとき、自分の操作の後、「最新にする」、自動の更新（入れているときだけ）。自分の操作の結果は、取得を待たずに出す
+  const JOB = ['state', 'log', 'meter', 'stop', 'result', 'pipe', 'report', 'halted'];
+  const pick = (o) => JSON.stringify(Object.fromEntries(JOB.filter((k) => k in o).map((k) => [k, o[k]])));
+  const jobs = () => [...S.works, ...S.merges, ...S.releases];
+  G.fetch = (u = S.role) => {
+    const m = ((S.snap ??= {})[u] = {});
+    for (const o of jobs()) m[o.id] = { f: pick(o), hist: o.hist?.length ?? 0 };
+    (S.snapRun ??= {})[u] = { ...S.running }; (S.snapAt ??= {})[u] = clock();
+  };
+  // 写しがあれば、バックグラウンドで動く項目だけを写しの値に重ねる。記録は、取得までの行と、自分の操作の行を出す
+  G.view = (o) => {
+    const x = o && S.snap?.[S.role]?.[o.id]; if (!x) return o;
+    return { ...o, ...JSON.parse(x.f), hist: (o.hist ?? []).filter((h, i) => i < x.hist || h.who === S.role) };
+  };
+  G.viewRunning = () => S.snapRun?.[S.role] ?? S.running;
+  G.fetchedAt = () => S.snapAt?.[S.role] ?? '';
+  G.fresh = (u, id) => { const o = G.find(id); const x = S.snap?.[u]?.[id]; return !!o && !!x && x.f === pick(o); };
+  G.busyJobs = () => jobs().some((o) => { const v = G.view(o); return v.state === 'running' || (v.state === 'approved' && o.id[0] === 'W'); });
+
+  // 分けたファイルが使う共通のユーティリティ
   G.u = { clock, adv, nid, toast, hist, ai, addCommit, seriesHead, runPipe, lastDone };
 })(window.G);

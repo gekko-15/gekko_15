@@ -5,7 +5,7 @@
   G.fileChange = (user, title, why) => {
     const c = { id: nid('C'), title, why, by: user, at: clock(), conv: { user, idx: S.conv[user].findLastIndex((m) => m.me && !m.answer) } /* きっかけは、選んだ答えでなく元の発言 */, withdrawn: null };
     S.changes.push(c); hist(c, user, '起票した');
-    ai(user, `${c.id}「${title}」を起こしました。チケットを開いて、AI と中身を直せます。`);
+    ai(user, `${c.id}「${title}」を作成しました。チケットを開いて、AI と中身を直せます。`);
     return c;
   };
   // 取り下げを記録する（署名は求めない）。会話の中の選択肢からも、チケットの画面からも呼ぶ
@@ -18,7 +18,7 @@
   G.withdraw = (cid) => {
     G.askReason({ title: `${cid} を取り下げる`, reason: 'withdraw', targetId: cid, onSign: ({ reason, note }) => G.recordWithdraw(cid, reason, null, note) });
   };
-  // 変更チケットの状態（決まり H）。鎖から求める
+  // 変更チケットの状態（決まり H）。チェーンから求める
   G.changeState = (c) => {
     if (c.withdrawn) return { st: '取り下げ', sub: c.withdrawn.reason, cls: 'plain' };
     const ws = S.works.filter((w) => w.changes.includes(c.id) && !['discarded'].includes(w.state));

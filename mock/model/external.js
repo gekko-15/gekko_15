@@ -22,7 +22,7 @@
   G.mkRevertMerge = (eid) => { const e = G.find(eid); const w = G.find(e.work); const m = G.mkMerge(S.role, 'revert', e); m.picks = { [w.series]: 1 }; m.commits = [w.result.commit]; m.revertOf = e.commit; S.route = 'merge'; S.arg = m.id; return m; };
   G.importDeploy = (eid) => {
     const e = G.find(eid);
-    const r = { id: nid('R'), kind: 'import', by: S.role, state: 'draft', commit: e.commit, reversible: null, sigs: {}, pipe: [], summary: ['gekko の外でデプロイされた版を、動いている版として記録する'], proposal: 'yes', ext: e.id };
+    const r = { id: nid('R'), kind: 'import', by: S.role, state: 'draft', commit: e.commit, reversible: null, sigs: {}, pipe: [], summary: ['gekko の外でデプロイされたバージョンを、動いているバージョンとして記録する'], proposal: 'yes', ext: e.id };
     S.releases.push(r); e.state = 'importing'; e.release = r.id; S.route = 'release'; S.arg = r.id;
   };
   G.rollbackDeploy = (eid) => { const e = G.find(eid); e.state = 'reverted'; const to = lastDone(); return G.rollback(to.id); };

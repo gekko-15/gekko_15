@@ -28,7 +28,7 @@
         m.why = '系列「記録の画面」の W-0 と、系列「期限切れの見える化と、期限の延長」の W-3 が、同じ web/loans/LoanList.tsx を触る。行が重なるかは、一時のマージのコミットを作るまで分からない。先に系列「記録の画面」だけを入れるのを推奨する。ぶつかったときに、直す範囲を 1 つの系列に絞れる';
       } else m.why = '先に main に入った W-0 と、同じ web/loans/LoanList.tsx を触る。ぶつかったときは、パイプラインが失敗し、main は変わらない。失敗したら、直す作業を下書きする';
     }
-    S.merges.push(m); hist(m, user, kind === 'import' ? 'main に直接入った変更を取り込むマージチケットを起こした' : 'AI の下書きで起こした');
+    S.merges.push(m); hist(m, user, kind === 'import' ? 'main に直接入った変更を取り込むマージチケットを作成した' : 'AI の下書きで作成した');
     return m;
   };
   G.mergeCommits = (m) => {

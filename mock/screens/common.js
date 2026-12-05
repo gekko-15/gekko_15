@@ -19,7 +19,7 @@
   P.linkify = (t) => esc(t).replace(/\b([CWMRE]-\d+)\b/g, (id) => (G.find(id) ? P.link(id) : id));
   // 会話の吹き出し。最後の発言の選択肢のカードだけを、答えられる形で出す
   // 答えを待つ選択肢のカードは、後ろに発言が足されても（よく頼むことの返事など）出したままにする
-  P.msgs = (msgs, u) => msgs.map((m) => `<div class="msg ${m.me ? 'me' : 'ai'}"><span class="avatar ${m.me ? '' : 'ai'}">${m.me ? esc(u[0].toUpperCase()) : 'AI'}</span><div><div class="body">${m.me ? esc(m.text) : P.linkify(m.text)}</div>${m.answer ? '<div class="meta">選択肢から選んだ</div>' : ''}${m.choice && !m.done ? P.choice(m.choice.q, m.choice.opts) : ''}</div></div>`).join('');
+  P.msgs = (msgs, u, flash = -1) => msgs.map((m, i) => `<div class="msg ${m.me ? 'me' : 'ai'} ${i === flash ? 'flash' : ''}" data-i="${i}"><span class="avatar ${m.me ? '' : 'ai'}">${m.me ? esc(u[0].toUpperCase()) : 'AI'}</span><div><div class="body">${m.me ? esc(m.text) : P.linkify(m.text)}</div>${m.answer ? '<div class="meta">選択肢から選んだ</div>' : ''}${m.choice && !m.done ? P.choice(m.choice.q, m.choice.opts) : ''}</div></div>`).join('');
   // 畳める欄。開いた・畳んだ状態は data-key ごとに覚え、描き直しても保つ（main.js の toggle で記録する）
   P.det = (key, summary, body, open = false, cls = '') => `<details class="fold ${cls}" data-key="${esc(key)}" ${(S.opened?.[key] ?? open) ? 'open' : ''}><summary>${summary}</summary>${body}</details>`;
   P.hist = (o) => (o.hist?.length ? `<h3>記録</h3><table class="t">${o.hist.map((h) => `<tr><td class="mono">${esc(h.at)}</td><td>${esc(h.who)}</td><td class="${h.kind === 'ng' ? 'sys ng' : ''}">${esc(h.text)}</td></tr>`).join('')}</table>` : '');
@@ -29,7 +29,7 @@
   P.wstate = (w) => ({ draft: P.tag('◆ 計画を詰めている', 'wait'), submitted: P.tag('◆ 承認待ち', 'wait'), approved: P.tag('◌ 始まる', 'ai'), running: P.tag('◌ AI が作業中', 'ai'), review: P.tag('◆ レビュー待ち', 'wait'), adopted: P.tag('✓ 採用済み', 'ok'), discarded: P.tag('捨てた'), inherited: P.tag(`→ ${w.next} で続けた`) }[w.state]);
   P.mstate = (m) => ({ draft: P.tag('◆ 下書き', 'wait'), submitted: P.tag('◆ 承認待ち', 'wait'), running: P.tag('◌ パイプライン', 'ai'), done: P.tag('✓ 済み', 'ok'), failed: P.tag('✕ 失敗', 'ng') }[m.state]);
 
-  // ---------- 上の帯 ----------
+  // ---------- ヘッダー ----------
   const NAV = [['talk', '会話'], ['tickets', 'チケット'], ['series', '作業の系列'], ['external', '外の変更'], ['audit', '監査'], ['settings', '設定'], ['rules', '決まりの表']];
   const top = () => {
     const ext = S.externals.filter((e) => e.state === 'open').length;
@@ -37,23 +37,40 @@
     return `<a class="brand" href="#/home" title="ホームへ">gekko<span class="mono">mock</span></a>
       <nav class="routes">${NAV.map(([k, l]) => `<a href="#/${k}" class="${S.route === k || (k === 'tickets' && ['change', 'work', 'merge', 'release'].includes(S.route)) ? 'on' : ''}">${l}${k === 'external' && ext ? `<span class="count ${G.blocked() ? 'ng' : ''}">${ext}</span>` : ''}${k === 'tickets' && turn ? `<span class="count">${turn}</span>` : ''}</a>`).join('')}</nav>
       <div class="spacer"></div>
-      <span class="small muted">${esc(G.APP.name)} ・ 動いている版 ${G.short(S.running.commit)}${S.running.release ? `（${S.running.release}）` : '（外）'} ・ ${G.clock()}</span>
+      <span class="small muted">${esc(G.APP.name)} ・ 動いているバージョン ${G.short(G.viewRunning().commit)}${G.viewRunning().release ? `（${G.viewRunning().release}）` : '（外）'} ・ ${G.clock()}</span>
       <span class="role">${P.who(S.role)}<span class="small muted">${G.USERS[S.role].label}</span></span>`;
   };
 
   // あなたの番: 人の操作を待つチケット
+  // 取得の欄: 最後に取得した時刻、「最新にする」、自動の更新（人ごとの設定。動いているものがある間だけポーリングする）
+  P.fetchBar = () => { const on = !!S.autoFetch?.[S.role];
+    return `<div class="fetchbar small"><span class="muted">最後に取得 <span class="mono">${esc(G.fetchedAt())}</span></span>${P.btn('refresh', '最新にする', { cls: 'ghost small' })}
+      <label><input type="checkbox" data-change="autoFetch" ${on ? 'checked' : ''}> 自動で更新する</label>${on ? `<span class="muted">${G.busyJobs() ? '◌ 動いている作業かパイプラインがある間、一定間隔で取りに行く' : '動いているものがないので、ポーリングを止めている'}</span>` : ''}</div>`; };
+  G.acts.refresh = () => { G.fetch(); };
+
+  // 左に操作、右に文書の領域。右はタブで文書（G.docs）と、画面が足すタブ（差分、作業のログなど）を切り替える。
+  // tabs: [{ k, title, md?, html?, by?, at?, hash? }]。def: 開いたときのタブ（人が選んだタブがあれば、そちらを保つ）
+  P.split = (left, o, tabs, def) => {
+    const pick = S.docTab?.[o.id]; const cur = tabs.find((t) => t.k === pick) ?? tabs.find((t) => t.k === def) ?? tabs[0];
+    const meta = cur && cur.md ? `<div class="docmeta small muted">${esc(cur.title)} ・ ${esc(cur.by ?? '')}${cur.at ? ` ・ ${esc(cur.at)}` : ''} ・ ハッシュ <span class="mono">${esc(cur.hash ?? G.sha(cur.md, 16))}</span></div>` : '';
+    return `<div class="split"><div class="sl" data-keep="sl:${o.id}">${left}</div>
+      <aside class="docpane"><div class="doctabs">${tabs.map((t) => `<a href="#" data-act="docTab" data-arg="${o.id}|${t.k}" class="${t === cur ? 'on' : ''}">${esc(t.title)}</a>`).join('')}</div>
+      <div class="docbody" data-keep="doc:${o.id}:${cur?.k ?? ''}">${meta}${cur ? (cur.md ? P.md(cur.md) : cur.html) : ''}</div></aside></div>`;
+  };
+  G.acts.docTab = (a) => { const [id, k] = a.split('|'); (S.docTab ??= {})[id] = k; };
+
   G.myTurn = (u) => {
     const out = [];
-    for (const w of S.works) {
+    for (const w of S.works.map(G.view)) { // 取得した時点の状態で数える
       if (w.state === 'draft' && w.by === u && G.can(u, 'dev')) out.push([w.id, '計画を詰めて提出する']);
       if (w.state === 'submitted' && G.can(u, 'appr') && G.sig(w.sigs.submit)?.by !== u) out.push([w.id, '計画を承認する']);
       if (w.state === 'review' && w.by === u) out.push([w.id, '結果をレビューする']);
     }
-    for (const m of S.merges) {
+    for (const m of S.merges.map(G.view)) { // 取得した時点の状態で数える
       if (m.state === 'draft' && m.by === u) out.push([m.id, 'マージに入れる結果を確かめて提出する']);
       if (m.state === 'submitted' && G.can(u, 'appr') && G.sig(m.sigs.submit)?.by !== u) out.push([m.id, 'マージを承認する']);
     }
-    for (const r of S.releases) {
+    for (const r of S.releases.map(G.view)) { // 取得した時点の状態で数える
       if (r.state === 'draft' && r.by === u) out.push([r.id, r.kind === 'rollback' ? '戻すリリースを提出する' : '「失敗時に戻せる」に答えて提出する']);
       if (r.state === 'submitted' && G.can(u, 'appr') && G.sig(r.sigs.submit)?.by !== u) out.push([r.id, 'リリースを承認する']);
     }
@@ -68,7 +85,7 @@
     const sysOk = (m.system || []).every(([, ok]) => ok);
     const left = (m.answers || []).filter((a) => a == null).length; // チェックリストの未回答（AI の推奨で埋めない）
     const no = (m.answers || []).filter((a) => a === 'いいえ').length; // 「いいえ」が 1 つでもあれば署名できない（決まり F）
-    // 署名の欄は、画面の右に出す。左のチケットの中身（計画、差分）を読み返しながら答えられる
+    // 署名パネルは、画面の左端に差し込み、中身を右へ寄せる。署名や承認のボタンがある左の列のすぐ隣に来て、中身（計画、差分）も隠さない
     return `<aside class="dialog drawer">
       ${m.record ? '' : '<div class="key">鍵</div>'}
       <h2>${esc(m.title)}</h2>
@@ -82,10 +99,11 @@
         ${P.btn('signOk', m.record ? '記録する' : '署名する', { cls: m.record ? '' : 'seal', dis: !sysOk || left > 0 || no > 0, title: no ? '「いいえ」の項目があると署名できない' : left ? 'チェックリストの全項目に答えると署名できる' : '' })}
         ${no ? `<span class="sys ng">✕ 「いいえ」が ${no} 項目ある。署名の前に満たすべき項目なので、このままでは署名できない。「やめる」で閉じて直すか、AI に尋ねる</span>` : left ? `<span class="small muted">未回答 ${left} 項目。AI の推奨は ◆ の印と根拠で示す。答えは人が選ぶ</span>` : ''}
         ${P.btn('signCancel', '閉じる', { cls: 'ghost' })}
-      </div><p class="small muted">閉じても、選んだ答えは残る。左の中身を読み返しながら答えられる。</p></aside>`;
+      </div><p class="small muted">閉じても、選んだ答えは残る。チケットの中身を読み返しながら答えられる。</p></aside>`;
   };
 
   // ---------- 描画 ----------
+  const PAGE = ['home', 'series', 'external', 'audit', 'settings', 'rules'];
   G.render = () => {
     document.getElementById('top').innerHTML = top();
     const v = G.views[S.route] ?? G.views.home;
@@ -93,9 +111,21 @@
     // 上へ読み返している間は、同じ会話に新しい発言が来るまで位置を保つ。欄は data-key（どの会話か）と data-n（発言の数）を持つ
     const prev = {}; // 欄が複数あってもよい（会話と、この会話で起きたこと）
     document.querySelectorAll('.chatbox').forEach((b) => { prev[b.dataset.key] = { n: b.dataset.n, top: b.scrollTop, up: b.scrollHeight - b.scrollTop - b.clientHeight > 40 }; });
+    // 中だけがスクロールする領域（data-keep）は、描き直しても同じ位置に戻す
+    const keep = {}; document.querySelectorAll('[data-keep]').forEach((b) => { keep[b.dataset.keep] = b.scrollTop; });
     document.body.dataset.route = S.route;
+    // 署名パネルは、開いた画面（そのチケット）を見ている間だけ出す。ほかの画面へ移ったら閉じ、選んだ答えは下書きに残す
+    if (S.modal && S.modal.at !== `${S.role}:${S.route}/${S.arg}`) G.cancelSign();
     if (S.modal) document.body.dataset.signing = '1'; else delete document.body.dataset.signing;
     document.getElementById('view').innerHTML = v(S.arg);
+    // ほかの画面（ホーム、系列、外の変更、監査、設定、決まりの表）は、見出しを残し、下の中身を 1 つの領域にまとめて、その中だけをスクロールする
+    if (PAGE.includes(S.route)) {
+      const m = document.getElementById('view'); const h = m.querySelector(':scope > .head');
+      const box = document.createElement('div'); box.className = 'pscroll'; box.dataset.keep = `page:${S.route}`;
+      [...m.children].filter((c) => c !== h).forEach((c) => box.appendChild(c)); m.appendChild(box);
+    }
+    document.querySelectorAll('[data-keep]').forEach((b) => { if (b.dataset.keep in keep) b.scrollTop = keep[b.dataset.keep]; });
+    document.documentElement.style.setProperty('--top-h', `${document.getElementById('top').offsetHeight}px`);
     document.querySelectorAll('.chatbox').forEach((b) => { const p = prev[b.dataset.key]; b.scrollTop = p && p.up && p.n === b.dataset.n ? p.top : b.scrollHeight; });
     const d = document.getElementById('dock'); d.innerHTML = G.renderDock(); d.classList.toggle('open', S.guide.open);
     document.getElementById('layer').innerHTML = modal() + (S.toast ? `<div class="toast ${S.toast.ng ? 'ng' : ''} ${S.toast.note ? 'note' : ''}">${esc(S.toast.text)}</div>` : '');
@@ -113,5 +143,6 @@
     role: (v) => { S.role = v; },
     reason: (v) => { S.modal.reasonSel = v || null; },
     reasonText: (v) => { S.modal.reasonText = v; },
+    autoFetch: () => { (S.autoFetch ??= {})[S.role] = !S.autoFetch?.[S.role]; },
   };
 })(window.G);

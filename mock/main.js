@@ -2,13 +2,17 @@
 (function (G) {
   const S = G.state;
   const syncHash = () => { const h = `#/${S.route}${S.arg ? '/' + S.arg : ''}`; if (location.hash !== h) history.replaceState(null, '', h); };
-  const after = () => { G.markSeen(); G.advance(); syncHash(); G.render(); };
+  // 画面を開いたら取りに行く（バックグラウンドで動くものは、取得した時点の値で見せる。core.js の「取得」）
+  let opened = '';
+  const open = () => { const k = `${S.role}:${S.route}/${S.arg}`; if (k !== opened) { opened = k; G.fetch(); } };
+  const after = () => { open(); G.markSeen(); G.advance(); syncHash(); G.render(); };
+  const DOCK = /^(g[A-Z]|guide$)/; // モックの操作の欄のボタン（アプリの操作ではない）
 
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
     e.preventDefault();
     const fn = G.acts[el.dataset.act]; if (!fn) return;
-    fn(el.dataset.arg ?? ''); after();
+    fn(el.dataset.arg ?? ''); if (!DOCK.test(el.dataset.act)) G.fetch(); after(); // 自分の操作の結果は、API の返事で返ってくる
   });
   document.addEventListener('change', (e) => {
     const el = e.target.closest('[data-change]'); if (!el) return;
@@ -26,12 +30,18 @@
     return;
   }
   G.startScene(q.get('scene') || 'dev');
-  G.live = true; // ここから、ほかの人の手を自動で進める
+  G.live = true; // ここから、ほかの人のステップを自動で進める
   if (q.get('steps')) { for (let i = +q.get('steps'); i > 0 && G.runStep(); i--); }
   if (q.get('press')) G.pressStep();
   if (q.get('dock') === 'open') S.guide.open = true;
   if (location.hash) { const [, r, a] = location.hash.split('/'); S.route = r || 'home'; S.arg = a || ''; }
   if (q.get('speed')) G.setSpeed(+q.get('speed'));
   after();
-  setInterval(() => { if (G.tick(100)) after(); }, 100);
+  // 自動の更新: 入れている人の画面で、動いている作業かパイプラインがある間だけ、2 秒ごとに取りに行く（モックの間隔）
+  let since = 0;
+  setInterval(() => {
+    let ran = G.tick(100); since += 100;
+    if (since >= 2000) { since = 0; if (S.autoFetch?.[S.role] && G.busyJobs()) { G.fetch(); ran = true; } }
+    if (ran) after();
+  }, 100);
 })(window.G);

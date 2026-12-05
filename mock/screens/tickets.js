@@ -5,13 +5,13 @@
   const rows = () => {
     const out = [];
     for (const c of S.changes) out.push({ id: c.id, k: '変更', o: c, title: c.title, st: P.cstate(c), by: c.by });
-    for (const w of S.works) out.push({ id: w.id, k: '作業', o: w, title: w.title, st: P.wstate(w), by: w.by });
-    for (const m of S.merges) out.push({ id: m.id, k: 'マージ', o: m, title: m.kind === 'import' ? 'main に直接入った変更の取り込み' : m.kind === 'revert' ? '外の変更の打ち消し' : `${(m.commits ?? G.mergeCommits(m)).length} 件の結果を main に取り込む`, st: P.mstate(m), by: m.by });
-    for (const r of S.releases) out.push({ id: r.id, k: 'リリース', o: r, title: r.kind === 'rollback' ? `${r.to} の断面に戻す` : r.kind === 'import' ? '外でデプロイされた版の取り込み' : `断面 ${G.short(r.commit)}`, st: P.mstate(r.state === 'done' ? { state: 'done' } : r), by: r.by });
+    for (const w of S.works.map(G.view)) out.push({ id: w.id, k: '作業', o: w, title: w.title, st: P.wstate(w), by: w.by });
+    for (const m of S.merges.map(G.view)) out.push({ id: m.id, k: 'マージ', o: m, title: m.kind === 'import' ? 'main に直接入った変更の取り込み' : m.kind === 'revert' ? '外の変更の打ち消し' : `${(m.commits ?? G.mergeCommits(m)).length} 件の結果を main に取り込む`, st: P.mstate(m), by: m.by });
+    for (const r of S.releases.map(G.view)) out.push({ id: r.id, k: 'リリース', o: r, title: r.kind === 'rollback' ? `${r.to} のスナップショットに戻す` : r.kind === 'import' ? '外でデプロイされたバージョンの取り込み' : `スナップショット ${G.short(r.commit)}`, st: P.mstate(r.state === 'done' ? { state: 'done' } : r), by: r.by });
     return out;
   };
 
-  // 看板ボード: チケットを段の列に分ける。採用済みでまだ main にない作業は「マージ待ち」に置く。種類はカードの札で見分ける。
+  // カンバン: チケットをステップの列に分ける。採用済みでまだ main にない作業は「マージ待ち」に置く。種類はカードのラベルで見分ける。
   // 進行中の変更チケットはカードにせず、作業カードの中に出す（1 つの仕事を 2 枚に分けない）
   const COLS = [['todo', '未着手'], ['prep', '準備中'], ['appr', '承認待ち'], ['run', '実行中'], ['review', 'レビュー待ち'], ['merge', 'マージ待ち'], ['done', '済み']];
   const DONE_SHOW = 5;
@@ -36,12 +36,12 @@
     return `<div class="kanban">${COLS.map(([k, l]) => {
       const last = (r) => r.o.hist?.at(-1)?.at ?? ''; // 済みは、最後に動いた時刻の新しい順
       const rs = k === 'done' ? [...by[k]].sort((a, b) => last(b).localeCompare(last(a))).slice(0, DONE_SHOW) : by[k]; const more = k === 'done' ? by[k].length - rs.length : 0;
-      return `<div class="kcol"><h3>${l} <span class="small muted">${by[k].length}</span></h3>${rs.map((r) => card(r, turn)).join('') || '<div class="small muted kempty">なし</div>'}${more ? `<a href="#" class="small" data-act="tview" data-arg="table">ほか ${more} 件（表で見る）</a>` : ''}</div>`;
+      return `<div class="kcol" data-keep="kcol:${k}"><h3>${l} <span class="small muted">${by[k].length}</span></h3>${rs.map((r) => card(r, turn)).join('') || '<div class="small muted kempty">なし</div>'}${more ? `<a href="#" class="small" data-act="tview" data-arg="table">ほか ${more} 件（表で見る）</a>` : ''}</div>`;
     }).join('')}</div>`;
   };
 
-  // 表: 1 行 1 チケット。列は番号、種類、題名、担当、段、状態、最後に動いた時刻
-  const table = (list, turn) => `<table class="t tickets"><tr><th>番号</th><th>種類</th><th>題名</th><th>担当</th><th>段</th><th>状態</th><th>最後に動いた</th></tr>
+  // 表: 1 行 1 チケット。列は番号、種類、題名、担当、ステップ、状態、最後に動いた時刻
+  const table = (list, turn) => `<table class="t tickets"><tr><th>番号</th><th>種類</th><th>題名</th><th>担当</th><th>ステップ</th><th>状態</th><th>最後に動いた</th></tr>
     ${list.map((r) => { const c = col(r); return `<tr class="${turn.has(r.id) ? 'turn' : ''}"><td class="mono">${P.link(r.id)}</td><td>${r.k}</td><td>${esc(r.title)}${r.k === '作業' && r.o.changes.length ? ` <span class="small muted">（${r.o.changes.join('、')}）</span>` : ''}${turn.has(r.id) ? `<div class="small turnnote">◆ あなたの番: ${esc(turn.get(r.id))}</div>` : ''}</td><td>${esc(r.by)}</td><td class="small">${c ? COLS.find(([k]) => k === c)[1] : '進行中'}</td><td>${r.st}</td><td class="mono small">${esc(r.o.hist?.at(-1)?.at ?? r.o.at ?? '')}</td></tr>`; }).join('')}</table>`;
 
   G.views.tickets = () => {
@@ -50,28 +50,23 @@
     const list = rows().filter((r) => S.tab === 'all' || r.k === S.tab).sort((a, b) => (turn.has(b.id) - turn.has(a.id)));
     const fresh = G.can(u, 'dev') ? S.changes.filter((c) => c.by === u && G.changeState(c).st === '未着手') : [];
     return `<div class="head"><h1>チケット</h1>
-        ${G.can(u, 'dev') ? `${P.btn('mkMerge', 'マージチケットを AI と作る', { cls: 'ghost' })} ${P.btn('mkRelease', 'リリースチケットを AI と作る', { cls: 'ghost' })}` : ''}</div>
+        ${G.can(u, 'dev') ? `${P.btn('mkMerge', 'マージチケットを AI と作る', { cls: 'ghost' })} ${P.btn('mkRelease', 'リリースチケットを AI と作る', { cls: 'ghost' })}` : ''}</div>${P.fetchBar()}
       ${fresh.length ? `<div class="panel"><span class="small">${esc(u)} が起票した未着手の変更チケットが ${fresh.length} 件ある（${fresh.map((c) => P.link(c.id)).join('、')}）。AI が会話で、作業チケットへのまとめ方を提案している。</span> ${P.btn('goTalkWork', '会話を開く', { cls: 'ghost small' })}</div>` : ''}
       ${turn.size ? `<div class="panel wait"><h3>あなたの番（${turn.size} 件）</h3>${[...turn].map(([id, w]) => `<div>${P.link(id)} ${esc(w)}</div>`).join('')}</div>` : ''}
       <div class="tbar"><div class="tabs">${tabs.map(([k, l]) => `<a href="#" data-act="tab" data-arg="${k}" class="${S.tab === k ? 'on' : ''}">${l}</a>`).join('')}</div><span class="spacer"></span>
         <div class="tabs">${[['board', 'ボード'], ['table', '表']].map(([k, l]) => `<a href="#" data-act="tview" data-arg="${k}" class="${(S.tview ?? 'board') === k ? 'on' : ''}">${l}</a>`).join('')}</div></div>
-      ${(S.tview ?? 'board') === 'board' ? board(list, turn) : table(list, turn)}`;
+      ${(S.tview ?? 'board') === 'board' ? board(list, turn) : `<div class="tscroll" data-keep="tickets:table">${table(list, turn)}</div>`}`;
   };
 
   G.views.change = (id) => {
     const c = G.find(id); if (!c) return '<p>見つからない</p>';
     const ws = S.works.filter((w) => w.changes.includes(c.id));
-    const conv = c.conv ? S.conv[c.conv.user] : null;
     return `<div class="head"><span class="kind">変更チケット</span><h1>${c.id} ${esc(c.title)}</h1>${P.cstate(c)}</div>
-      <div class="cols" style="margin-top:12px"><div>
-        <div class="panel ai">${P.kv([['何を変えたいか', esc(c.title)], ['理由', esc(c.why)], ['起票', `${esc(c.by)}、${esc(c.at)}`], c.withdrawn && ['取り下げ', `${esc(c.withdrawn.reason)}（${esc(c.withdrawn.by)}、${esc(c.withdrawn.at)}）`]])}</div>
+      ${P.split(`
         <h3>進み具合 <span class="small muted">このチケットを入れた作業チケットと、その結果</span></h3>
         <div class="panel">${ws.length ? ws.map((w) => `<div>${P.link(w.id)} ${esc(w.title)} ${P.wstate(w)} ${w.result?.commit ? `<span class="mono">${G.short(w.result.commit)}</span> ${S.main.includes(w.result.commit) ? P.tag('main にある', 'ok') : P.tag('マージ待ち', 'wait')} ${G.releasedCommits().has(w.result.commit) ? P.tag('リリース済み', 'ok') : ''}` : ''}</div>`).join('') : (c.withdrawn ? '<span class="muted">取り下げたので、作業には入らない。</span>' : '<span class="muted">未着手。まだどの作業チケットにも入っていない。作業チケットに入れると、ここに作業の進み具合が出る。</span>')}</div>
         ${!c.withdrawn && G.changeState(c).st === '未着手' && G.can(S.role, 'dev') ? `<div class="row">${c.by === S.role ? P.btn('goTalkWork', '作業を始める（会話で）', { cls: 'ai' }) : ''}${P.btn('withdraw', '取り下げる', { arg: c.id, cls: 'ghost' })}</div>` : ''}
-        ${P.hist(c)}
-      </div><div>
-        ${conv ? `<div class="panel"><h3>きっかけの会話（${esc(c.conv.user)}）</h3><div class="small">${esc(conv[c.conv.idx]?.text ?? '')}</div></div>` : '<div class="panel small muted">物語の前に起票したチケット</div>'}
-      </div></div>`;
+        ${P.hist(c)}`, c, G.docs(c), 'req')}`;
   };
 
   Object.assign(G.acts, {

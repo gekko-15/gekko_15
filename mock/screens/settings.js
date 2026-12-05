@@ -1,19 +1,19 @@
-// 画面 12: 設定（リポジトリの接続と宣言の確認）と、決まりの表（data.js の表をそのまま見せる）
+// 画面 12: 設定（リポジトリの接続と設定ファイルの確認）と、決まりの表（data.js の表をそのまま見せる）
 (function (G) {
   const { esc } = G; const S = G.state; const P = G.p;
 
   G.views.settings = () => `<div class="head"><h1>設定</h1></div>
     <div class="cols2"><div>
-      <div class="panel ok"><h3>つないだリポジトリ</h3>${P.kv([['リポジトリ', esc(G.APP.repo)], ['見本のアプリ', `${esc(G.APP.name)} <span class="small muted">段階 2.5 で決める</span>`], ['守り', 'main と gekko が使うブランチは、外から書けない']])}</div>
-      <div class="panel"><h3>宣言の確認（つなぐときに、システムが確かめる）</h3>
-        <table class="t"><tr><th>宣言の項目</th><th>確かめた結果</th></tr>
+      <div class="panel ok"><h3>つないだリポジトリ</h3>${P.kv([['リポジトリ', esc(G.APP.repo)], ['サンプルアプリ', `${esc(G.APP.name)} <span class="small muted">段階 2.5 で決める</span>`], ['ブランチ保護', 'main と gekko が使うブランチは、外から書けない']])}</div>
+      <div class="panel"><h3>設定ファイルの確認（つなぐときに、システムが確かめる）</h3>
+        <table class="t"><tr><th>設定ファイルの項目</th><th>確かめた結果</th></tr>
         <tr><td>ビルドとテストの手順、要るもの（パッケージの置き場所、依存サービス、テスト用の資格情報の名前）</td><td class="sys ok">✓ 埋まっている。試しに 1 回走らせて通った</td></tr>
-        <tr><td>デプロイと、前の版への戻し方</td><td class="sys ok">✓ 埋まっている</td></tr>
+        <tr><td>デプロイ、動いているバージョンの確かめ方（ヘルスチェック、スモークテスト、監視期間と指標の閾値）、前のバージョンへの戻し方</td><td class="sys ok">✓ 埋まっている</td></tr>
         <tr><td>戻せない変更の見分け方（例: db/migrate/ の下はデータの移行）</td><td class="sys ok">✓ 規則 1 件</td></tr>
-        <tr><td>いま動いている版を返す手順</td><td class="sys ok">✓ 返せた（${G.short(S.running.commit)}）</td></tr></table></div>
+        <tr><td>いま動いているバージョンを返す手順</td><td class="sys ok">✓ 返せた（${G.short(S.running.commit)}）</td></tr></table></div>
     </div><div>
       <div class="panel"><h3>突き合わせ</h3><label class="row"><input type="checkbox" checked disabled> 定期の実行（1 時間ごと、例の値）</label></div>
-      <div class="panel"><h3>システム全体の打ち切りの上限（計画はこれを超えられない）</h3>${P.kv([['費用の見積もり', `$${G.LIMIT.cost}（例の値）`], ['経過', `${G.LIMIT.time} 分`], ['往復', `${G.LIMIT.rounds} 回`]])}</div>
+      <div class="panel"><h3>システム全体の打ち切りの上限（計画はこれを超えられない）</h3>${P.kv([['費用の見積もり', `$${G.LIMIT.cost}（例の値）`], ['経過', `${G.LIMIT.time} 分`], ['ターン', `${G.LIMIT.rounds} 回`]])}</div>
       <div class="panel"><h3>ユーザーと役</h3><table class="t">${Object.values(G.USERS).map((u) => `<tr><td>${P.who(u.name)}</td><td>${esc(u.label)}</td><td class="small muted">passkey で署名</td></tr>`).join('')}</table></div>
     </div></div>`;
 

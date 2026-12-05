@@ -7,7 +7,7 @@
   G.views.external = () => {
     const lr = S.lastReconcile;
     return `<div class="head"><h1>外の変更</h1>${P.btn('reconcile', '突き合わせを動かす', { cls: 'ghost' })}</div>
-      <p class="small muted">GitHub の状態と動いている版を、gekko の記録と突き合わせて見つけたもの。外の作者や PR の承認は参考として示すだけで、承認の鎖には数えない。</p>
+      <p class="small muted">GitHub の状態と動いているバージョンを、gekko の記録と突き合わせて見つけたもの。外の作者や PR の承認は参考として示すだけで、承認のチェーンには数えない。</p>
       ${lr ? `<div class="banner ${lr.found.length ? 'wait' : 'ok'}">最後の突き合わせ: ${esc(lr.at)}（${esc(lr.why)}）── ${lr.found.length ? esc(lr.found.join('、')) : '見つからなかった'}</div>` : ''}
       ${G.blocked() ? '<div class="banner ng">✕ main に直接入り、まだ取り込みも打ち消しもしていない変更がある。片づけるまで、マージもリリースも実行しない（打ち消すためのマージチケットは除く）</div>' : ''}
       ${S.externals.map((e) => `<div class="panel ${e.state === 'open' ? 'wait' : ''}"><div class="head"><span class="kind">${KIND[e.kind][0]}</span><b>${esc(e.title)}</b>${ST[e.state]}<span class="spacer"></span><span class="mono">${G.short(e.commit)}</span></div>

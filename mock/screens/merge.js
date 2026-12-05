@@ -8,7 +8,7 @@
   };
 
   G.views.merge = (id) => {
-    const m = G.find(id); if (!m) return '<p>見つからない</p>';
+    const m = G.view(G.find(id)); if (!m) return '<p>見つからない</p>'; // バックグラウンドで動く項目は、取得した時点の値
     const u = S.role; const sub = m.sigs.submit && G.sig(m.sigs.submit);
     const adopters = [...new Set((m.commits ?? []).map((c) => S.commits[c].from.kind === 'adopt' ? G.sig(G.find(S.commits[c].from.id).sigs.adopt)?.by : null).filter(Boolean))];
     let body = '';
@@ -16,7 +16,7 @@
     if (S.lastReconcile && m.state === 'draft') body += `<div class="banner ${S.lastReconcile.found.length ? 'wait' : 'ok'}">突き合わせ（${esc(S.lastReconcile.at)}、${esc(S.lastReconcile.why)}）: ${S.lastReconcile.found.length ? esc(S.lastReconcile.found.join('、')) : '外の変更なし'}</div>`;
     if (m.kind === 'revert') body += `<div class="banner wait">打ち消す対象: <span class="mono">${G.short(m.revertOf)}</span>。打ち消す対象を挙げたマージチケットは、外の変更で止まる規則の例外として実行できる</div>`;
     body += picker(m);
-    body += P.diffs(m.commits ?? G.mergeCommits(m), 'マージに入れるコミットの差分') + P.askPanel(m); // 承認者は、ここで差分を読み、迷えば AI に尋ねる
+    body += P.askPanel(m); // 承認者は、右の差分を読み、迷えば AI に尋ねる
     if (m.state === 'draft') body += `<div class="row">${m.by === u ? P.btn('submitMerge', '提出する', { arg: m.id, cls: 'seal', dis: !G.mergeCommits(m).length }) : ''}</div>`;
     if (m.state === 'submitted') {
       body += `<div class="panel wait">◆ 承認を待っている。${P.signed(m.sigs.submit, '提出')}</div>`;
@@ -26,11 +26,14 @@
       }
     }
     if (m.pipe.length) body += `<h3>パイプライン（AI は間に入らない）</h3>${P.pipe(m)}`;
-    if (m.state === 'failed') body += `<div class="panel ai">${esc(m.report)}<div class="small muted">main は変わっていない（一時のマージのコミットでビルドとテストをし、成功したときだけ main を進める）。</div>${m.fixedBy ? `<div>直す作業: ${P.link(m.fixedBy)}</div>` : G.can(u, 'dev') ? `<div class="row" style="margin-top:6px">${P.btn('mkFix', 'AI の下書きで、直す作業チケットを起こす', { arg: m.id, cls: 'ai' })}</div>` : ''}</div>`;
+    if (m.state === 'failed') body += `<div class="panel ai"><b>マージは失敗した。main は変わっていない。</b><div class="small muted">分析は、「失敗の報告」のタブにある。</div>${m.fixedBy ? `<div>直す作業: ${P.link(m.fixedBy)}</div>` : G.can(u, 'dev') ? `<div class="row" style="margin-top:6px">${P.btn('mkFix', 'AI の下書きで、直す作業チケットを作成する', { arg: m.id, cls: 'ai' })}</div>` : ''}</div>`;
+    // 右の文書の領域: マージの内容、差分、失敗の報告（失敗したとき）
+    const cs = m.commits ?? G.mergeCommits(m);
+    const docs = G.docs(m);
+    const tabs = [docs[0], { k: 'diff', title: '差分', html: P.diffs(cs, 'マージに入れるコミットの差分') || '<p class="small muted">まだ、入れる結果を選んでいない</p>' }, ...docs.slice(1)];
     if (m.state === 'done') body += `<div class="banner ok">${m.mergeCommit ? `✓ main を進めた（マージのコミット ${G.short(m.mergeCommit)}。入れたコミットは付け替えていない）` : '✓ 取り込みを記録した（main はすでに含むので、main は動かしていない）'}</div>`;
-    return `<div class="head"><span class="kind">マージチケット</span><h1>${m.id} ${m.kind === 'import' ? 'main に直接入った変更の取り込み' : m.kind === 'revert' ? '外の変更の打ち消し' : '採用済みの結果を main に取り込む'}</h1>${P.mstate(m)}</div>
-      <div class="cols" style="margin-top:12px"><div>${body}${P.hist(m)}</div>
-      <div><div class="panel"><h3>署名</h3><div>${P.signed(m.sigs.submit, '提出')}</div><div>${P.signed(m.sigs.approve, '承認')}</div></div></div></div>`;
+    return `<div class="head"><span class="kind">マージチケット</span><h1>${m.id} ${m.kind === 'import' ? 'main に直接入った変更の取り込み' : m.kind === 'revert' ? '外の変更の打ち消し' : '採用済みの結果を main に取り込む'}</h1>${P.mstate(m)}</div>${P.fetchBar()}
+      ${P.split(`${body}<div class="panel"><h3>署名</h3><div>${P.signed(m.sigs.submit, '提出')}</div><div>${P.signed(m.sigs.approve, '承認')}</div></div>${P.hist(m)}`, m, tabs, m.state === 'failed' ? 'fail' : 'content')}`;
   };
 
   Object.assign(G.acts, {
