@@ -15,7 +15,7 @@ GitHub のリポジトリの変更、コミット、マージ、リリースを�
 | 何を作り、誰がどう使うか | [docs/prfaq.md](docs/prfaq.md) |
 | チケット、署名、外の変更の規則 | [docs/rules.md](docs/rules.md) |
 | 画面と操作の流れ | [mock/README.md](mock/README.md) |
-| AI の身元と権限の確かめ方 | [docs/design.md](docs/design.md) |
+| AI の身元と権限の確かめ方、作業とパイプラインの進みの見せ方 | [docs/design.md](docs/design.md) |
 | 次に何をし、何を合格とするか | [work/plan.md](work/plan.md) |
 | いつ、何を決めたか | [work/log.md](work/log.md) |
 | 以前の検証で確かめた事実と判断（読み取り専用） | [archive/README.md](archive/README.md) |

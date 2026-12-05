@@ -1,17 +1,19 @@
-// 画面 12: 設定（リポジトリの接続と設定ファイルの確認）と、決まりの表（data.js の表をそのまま見せる）
+// 画面 12: 設定（リポジトリの接続、gekko.yml、gekko 側の設定）と、決まりの表（data.js の表をそのまま見せる）
 (function (G) {
   const { esc } = G; const S = G.state; const P = G.p;
+  // gekko.yml は対象のリポジトリにあり、gekko は main の先頭のものを読むだけ。変えるときは、普通のコードと同じく作業チケットで変える
+  const ymlPanel = () => { const c = S.repoConfig; return `<div class="panel"><h3>gekko.yml（対象のリポジトリの直下。読み取り専用）</h3>
+    ${P.kv([['main に入ったコミット', `<span class="mono">${G.short(c.commit)}</span> <span class="small muted">${esc(c.merge)} のマージの承認を経た</span>`], ['変えるとき', '<span class="small">ほかのコードと同じく、作業チケットで変え、マージとリリースの承認を通す</span>']])}
+    <pre class="diff">${esc(c.yml)}</pre>
+    <p class="small muted">gekko が起動するのはこのコマンドだけで、中身はリポジトリの IaC とスクリプトにある。gekko.yml はパイプラインが読むもので、AI が読む指示（CLAUDE.md、エージェントのスキル）とは分けてある。リリースは、リリースするコミットの gekko.yml で動く。戻すときは、戻す先のスナップショットの gekko.yml でデプロイし直す。作業中のテストは、署名した出発のコミットの gekko.yml で走らせる。</p></div>`; };
 
   G.views.settings = () => `<div class="head"><h1>設定</h1></div>
     <div class="cols2"><div>
       <div class="panel ok"><h3>つないだリポジトリ</h3>${P.kv([['リポジトリ', esc(G.APP.repo)], ['サンプルアプリ', `${esc(G.APP.name)} <span class="small muted">段階 2.5 で決める</span>`], ['ブランチ保護', 'main と gekko が使うブランチは、外から書けない']])}</div>
-      <div class="panel"><h3>設定ファイルの確認（つなぐときに、システムが確かめる）</h3>
-        <table class="t"><tr><th>設定ファイルの項目</th><th>確かめた結果</th></tr>
-        <tr><td>ビルドとテストの手順、要るもの（パッケージの置き場所、依存サービス、テスト用の資格情報の名前）</td><td class="sys ok">✓ 埋まっている。試しに 1 回走らせて通った</td></tr>
-        <tr><td>デプロイ、動いているバージョンの確かめ方（ヘルスチェック、スモークテスト、監視期間と指標の閾値）、前のバージョンへの戻し方</td><td class="sys ok">✓ 埋まっている</td></tr>
-        <tr><td>戻せない変更の見分け方（例: db/migrate/ の下はデータの移行）</td><td class="sys ok">✓ 規則 1 件</td></tr>
-        <tr><td>いま動いているバージョンを返す手順</td><td class="sys ok">✓ 返せた（${G.short(S.running.commit)}）</td></tr></table></div>
+      ${ymlPanel()}
+      <div class="panel"><h3>つなぐときのシステムの確認</h3>${P.sys([['main に gekko.yml がある', true], ['テストのコマンドが 1 回通った', true], [`動いているバージョンを返せた（${G.short(S.running.commit)}）`, true]])}<div class="sys">${P.tag('試していない', 'wait')} <span class="small muted">デプロイは、最初のリリースまで試せない</span></div></div>
     </div><div>
+      <div class="panel"><h3>gekko 側の設定（持ち主が決める。AI とリポジトリは触れない）</h3>${P.kv(S.repoConfig.gekkoSide.map(([k, v]) => [esc(k), esc(v)]))}</div>
       <div class="panel"><h3>突き合わせ</h3><label class="row"><input type="checkbox" checked disabled> 定期の実行（1 時間ごと、例の値）</label></div>
       <div class="panel"><h3>システム全体の打ち切りの上限（計画はこれを超えられない）</h3>${P.kv([['費用の見積もり', `$${G.LIMIT.cost}（例の値）`], ['経過', `${G.LIMIT.time} 分`], ['ターン', `${G.LIMIT.rounds} 回`]])}</div>
       <div class="panel"><h3>ユーザーと役</h3><table class="t">${Object.values(G.USERS).map((u) => `<tr><td>${P.who(u.name)}</td><td>${esc(u.label)}</td><td class="small muted">passkey で署名</td></tr>`).join('')}</table></div>

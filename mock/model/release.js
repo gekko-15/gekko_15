@@ -39,13 +39,13 @@
   G.runRelease = (r) => {
     const prev = lastDone(); const fail = S.flags.relFail && r.kind === 'normal';
     r.was = { ...S.running }; // 切り替える前に動いていたバージョン（結果の報告に書く。gekko の外でデプロイされたバージョンのこともある）
-    const stages = ['実行の直前の突き合わせ', 'デプロイ（設定ファイルの手順）', '動いているバージョンを確かめる'];
-    if (fail) stages.push(`${prev.id} のスナップショットに戻す（設定ファイルの戻し方）`);
+    const stages = ['実行の直前の突き合わせ', 'デプロイ（gekko.yml の手順）', '動いているバージョンを確かめる'];
+    if (fail) stages.push(`${prev.id} のスナップショットに戻す（${prev.id} の gekko.yml でデプロイし直す）`);
     runPipe(r, stages, fail ? [2, 'ヘルスチェックが 5 回続けて失敗した'] : null, (ok) => {
       if (!ok) {
         r.pipe[3].st = 'run';
         G.later(900, () => { r.pipe[3].st = 'done'; r.state = 'failed'; S.running = { release: prev.id, commit: prev.commit }; hist(r, 'パイプライン', `失敗した。${prev.id} のスナップショットに自動で戻した`, 'ng');
-          r.report = `AI の報告: 失敗したステップは「動いているバージョンを確かめる」。新しいバージョンは起動したが、貸し出しの一覧の API が 500 を返した（延長の回数の列がない）。データの移行のステップが設定ファイルにないことが原因の見込み。パイプラインが ${prev.id} に戻し、いまは ${prev.id} が動いている。移行は走っていないので、戻してもデータは失われていない。次は、設定ファイルの手順にデータの移行のステップを足してから、もう一度リリースチケットを作る。`; });
+          r.report = `AI の報告: 失敗したステップは「動いているバージョンを確かめる」。新しいバージョンは起動したが、貸し出しの一覧の API が 500 を返した（延長の回数の列がない）。デプロイのスクリプトにデータの移行のステップがないことが原因の見込み。パイプラインが ${prev.id} に戻し、いまは ${prev.id} が動いている。移行は走っていないので、戻してもデータは失われていない。次は、デプロイのスクリプトにデータの移行のステップを足す作業チケットを通してから、もう一度リリースチケットを作る。`; });
         return;
       }
       r.state = 'done'; S.running = { release: r.id, commit: r.commit };

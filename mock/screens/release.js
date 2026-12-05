@@ -6,9 +6,9 @@
     const ans = r.reversible; const editable = r.state === 'draft' && r.by === u && r.kind === 'normal';
     const mismatch = ans && r.proposal && ans !== r.proposal;
     return `<div class="panel ${ans ? '' : 'wait'}"><h3>失敗時に戻せる（はい／いいえで明記する。必須。署名の対象）</h3>
-      ${r.kind === 'normal' ? `<div class="choice"><div class="q">◆ AI の答えの案: ${r.proposal === 'yes' ? 'はい' : 'いいえ'}</div><div class="small">${r.evidence?.length ? `根拠: 設定ファイルの規則（db/migrate/ の下はデータの移行）で、戻せない変更を含むファイルを見つけた: ${r.evidence.map((f) => `<span class="mono">${esc(f)}</span>`).join('、')}` : '根拠: 設定ファイルの規則で、戻せない変更を含むファイルは見つからなかった'}</div></div>` : ''}
+      ${r.kind === 'normal' ? `<div class="choice"><div class="q">◆ AI の答えの案: ${r.proposal === 'yes' ? 'はい' : 'いいえ'}</div><div class="small">${r.evidence?.length ? `根拠: データの移行（db/migrate/ の下はデータの移行）で、戻せない変更を含むファイルを見つけた: ${r.evidence.map((f) => `<span class="mono">${esc(f)}</span>`).join('、')}` : '根拠: gekko.yml の規則で、戻せない変更を含むファイルは見つからなかった'}</div></div>` : ''}
       <div class="row">${['yes', 'no'].map((v) => `<button class="btn small ${ans === v ? '' : 'ghost'}" data-act="setRev" data-arg="${r.id}|${v}" ${editable ? '' : 'disabled'}>${v === 'yes' ? 'はい' : 'いいえ'}</button>`).join('')}</div>
-      ${mismatch ? '<div class="banner ng">✕ 設定ファイルの規則の結果と答えが食い違う。承認者が確かめる</div>' : ''}</div>`;
+      ${mismatch ? '<div class="banner ng">✕ AI の案と答えが食い違う。承認者が根拠のファイルを確かめる</div>' : ''}</div>`;
   };
 
   G.views.release = (id) => {
@@ -24,7 +24,7 @@
       if (r.by === u) body += `<div class="row">${P.btn('submitRelease', '提出する', { arg: r.id, cls: 'seal', dis: r.kind === 'normal' && !r.reversible, title: '空欄のままでは提出できない' })}</div>`;
     }
     if (r.state === 'submitted') { body += `<div class="panel wait">◆ 承認を待っている。${P.signed(r.sigs.submit, '提出')}</div>`; if (G.can(u, 'appr')) body += `<div class="row">${P.btn('approveRelease', '承認する', { arg: r.id, cls: 'seal' })}</div>`; }
-    if (r.pipe.length) body += `<h3>パイプライン（デプロイと戻しは設定ファイルの手順どおり。AI は間に入らない）</h3>${P.pipe(r)}`;
+    if (r.pipe.length) body += `<h3>パイプライン（デプロイと戻しは gekko.yml の手順どおり。AI は間に入らない）</h3>${P.pipe(r)}`;
     if (r.report) body += `<p class="small muted">デプロイの結果と AI の報告は、「結果の報告」のタブにある。</p>`;
     const done = S.releases.map(G.view).filter((x) => x.state === 'done' && x.kind === 'normal' && x.id !== run.release);
     const rb = run.release === r.id && r.state === 'done' && G.can(u, 'dev') && done.length;

@@ -289,15 +289,15 @@ ${cs.length ? table(['コミット', '出どころ', '内容'], cs.map((x) => [c
 ## データの移行
 ${r.evidence?.length ? `${list(r.evidence.map((x) => c(x)))}
 
-設定ファイルの規則（${c('db/migrate/')} の下はデータの移行）で見つけた。移行の後は、前のスナップショットに戻しても足した列が残る。` : 'なし。設定ファイルの規則に当たるファイルはない。'}
+差分から見つけた（${c('db/migrate/')} の下はデータの移行）。移行の後は、前のスナップショットに戻しても足した列が残る。` : 'なし。差分に、データの移行などの戻せない変更はない。'}
 
 ## 失敗時に戻せる
 **${rev === 'yes' ? 'はい' : rev === 'no' ? 'いいえ' : '未回答'}**（AI の案: ${r.proposal === 'yes' ? 'はい' : 'いいえ'}）。${rev === 'no' ? '夜に戻すときは、1 人ではできず、承認者の署名が要る。' : '夜に戻すときは、1 人の署名で戻せる。'}
 
 ## デプロイの手順
-${nums(['実行の直前の突き合わせ', 'デプロイ（設定ファイルの手順）', '動いているバージョンを確かめる', '失敗したら、前のリリースのスナップショットに自動で戻す'])}`;
+${nums(['実行の直前の突き合わせ', 'デプロイ（gekko.yml の手順）', '動いているバージョンを確かめる', '失敗したら、前のリリースのスナップショットに自動で戻す'])}`;
   };
-  // 結果の報告: パイプラインの記録（Step Functions の実行の履歴、CodeBuild のログ、設定ファイルの確かめ方の結果）を、AI が読んで書く。
+  // 結果の報告: パイプラインの記録（Step Functions の実行の履歴、CodeBuild のログ、 gekko.yml の確かめ方の結果）を、AI が読んで書く。
   // 値はモックの例で、チケットのデータから決まる形で作る（同じチケットなら同じ値）
   const hm = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
   const fmt = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -313,22 +313,22 @@ ${nums(['実行の直前の突き合わせ', 'デプロイ（設定ファイル�
     const build = `gekko-deploy:${G.sha(`build:${r.id}`, 8)}`;
     const mig = r.kind === 'normal' && (r.evidence?.length ?? 0) > 0;
     const until = (k) => fmt(start + 3 * (k + 1));
-    // ステップごとの詳しい結果（設定ファイルの手順の、どのステップを、何で確かめたか）
+    // ステップごとの詳しい結果（gekko.yml の手順の、どのステップを、何で確かめたか）
     const detail = (p, k) => {
       if (p.st === 'fail') return `**失敗:** ${p.out}`;
       if (p.st === 'wait') return '走っていない';
       if (p.n.startsWith('実行の直前')) return back ? `戻す先のスナップショット ${c(G.short(r.commit))} は、${r.to} がリリースしたスナップショットと同じ。main に直接入った知らない変更は 0 件。動いているバージョンは ${prev.id}（${c(G.short(prev.commit))}）${prev.ext ? '。gekko の外でデプロイされたバージョンで、突き合わせで見つけて「外の変更」に記録してある' : 'で、記録と一致'}` : `main の先頭 ${c(G.short(r.commit))} が、承認したスナップショットと同じ。main に直接入った知らない変更は 0 件。動いているバージョンは ${prev.id}（${c(G.short(prev.commit))}）${prev.ext ? '。gekko の外でデプロイされたバージョンで、突き合わせで見つけて「外の変更」に記録してある' : 'で、記録と一致'}`;
       if (p.n.startsWith('デプロイ')) return back
         ? `${r.to} のときのイメージ ${c(img(r.commit))} を、作り直さずに使った。戻す先のバージョンを 1 台ずつ立て、${prev.ext ? prev.id : `${prev.id} のバージョン`}を止めた`
-        : `CodeBuild ${c(build)} でビルドし、イメージ ${c(img(r.commit))} を作った。${r.state === 'failed' ? `設定ファイルの手順にデータの移行のステップがないので、移行（${r.evidence?.map((x) => c(x.split('/').pop())).join('、') || 'なし'}）は走っていない。` : mig ? `データの移行 ${r.evidence.map((x) => c(x.split('/').pop())).join('、')} を当てた（1 件、約 4 秒）。` : 'データの移行はない。'}新しいバージョンを 1 台ずつ立て、古いバージョンを止めた`;
-      if (p.n.startsWith('動いているバージョン')) return `ヘルスチェック 5 回すべて成功。スモークテスト 4 件が通った。バージョンを返す手順が ${c(G.short(r.commit))} を返した。監視期間 2 分で、設定ファイルの閾値を超えた指標はない`;
+        : `CodeBuild ${c(build)} でビルドし、イメージ ${c(img(r.commit))} を作った。${r.state === 'failed' ? `デプロイのスクリプト（scripts/deploy.sh）にデータの移行のステップがないので、移行（${r.evidence?.map((x) => c(x.split('/').pop())).join('、') || 'なし'}）は走っていない。` : mig ? `データの移行 ${r.evidence.map((x) => c(x.split('/').pop())).join('、')} を当てた（1 件、約 4 秒）。` : 'データの移行はない。'}新しいバージョンを 1 台ずつ立て、古いバージョンを止めた`;
+      if (p.n.startsWith('動いているバージョン')) return `ヘルスチェック 5 回すべて成功。スモークテスト 4 件が通った。バージョンを返す手順が ${c(G.short(r.commit))} を返した。監視期間 2 分で、監視の閾値（infra/alarms.ts）を超えた指標はない`;
       return `${prev.id} のイメージ ${c(img(prev.commit))} へ切り替えた。ヘルスチェック 5 回すべて成功。バージョンを返す手順が ${c(G.short(prev.commit))} を返した`;
     };
     const stages = table(['ステップ', '終わった時刻', '結果'], r.pipe.map((p, k) => [p.n, ['wait', 'run'].includes(p.st) ? '—' : until(Math.min(k, failAt < 0 ? k : failAt)), p.st === 'done' ? `済み。${detail(p, k)}` : p.st === 'run' ? '途中' : detail(p, k)]));
     const signs = [['提出', r.sigs.submit], ['承認', r.sigs.approve], ['1 人で戻す', r.sigs.rollback]].filter(([, id]) => id).map(([k, id]) => `${k}: ${G.sig(id).by}（${G.sig(id).at}）`);
     const head = `# 結果の報告: ${back ? `${r.to} のスナップショットに戻す` : `スナップショット ${c(G.short(r.commit))} のデプロイ`}
 
-> パイプラインの記録（Step Functions の実行の履歴、CodeBuild のログ、設定ファイルの確かめ方の結果）を、AI が読んで書いた。デプロイと戻しは、パイプラインが設定ファイルの手順どおりに行い、AI は間に入っていない。`;
+> パイプラインの記録（Step Functions の実行の履歴、CodeBuild のログ、 gekko.yml の確かめ方の結果）を、AI が読んで書いた。デプロイと戻しは、パイプラインが gekko.yml の手順どおりに行い、AI は間に入っていない。`;
     if (r.state === 'running') return `${head}
 
 ## 結論
@@ -351,20 +351,20 @@ ${stages}
 ${list([c('GET /health 200'), c('GET /api/loans 500  column "extend_count" does not exist'), c('GET /api/loans 500  column "extend_count" does not exist（5 回続けて）'), c('health check failed: 5 consecutive failures → rollback')])}
 
 ## 原因の見込み
-新しいバージョンは、データの移行で足す列（延長の回数）を読む。設定ファイルの手順に、データの移行のステップがない。そのため、列がないまま新しいバージョンが動き、貸し出しの一覧の API が 500 を返した。推定であり、設定ファイルの手順の中身で確かめられる。
+新しいバージョンは、データの移行で足す列（延長の回数）を読む。gekko.yml の deploy が起動する scripts/deploy.sh に、データの移行のステップがない。そのため、列がないまま新しいバージョンが動き、貸し出しの一覧の API が 500 を返した。推定であり、scripts/deploy.sh の中身で確かめられる。
 
 ## 次にすること
-${nums(['設定ファイルの手順で、デプロイの前に、データの移行のステップを足す。', 'もう一度リリースチケットを作る。「失敗時に戻せる」は「いいえ」になる。', '直すための作業チケットは要らない見込み（コードではなく設定ファイルの問題）。'])}
+${nums(['scripts/deploy.sh で、デプロイの前にデータの移行のステップを足す作業チケットを作る。デプロイのスクリプトもリポジトリのコードなので、ほかの変更と同じく承認とマージを通す。', 'マージの後、もう一度リリースチケットを作る。「失敗時に戻せる」は「いいえ」になる。'])}
 
 ## 記録の場所
 実行の履歴と CodeBuild のログは、gekko の記録に写してある。監査の画面で、このリリースチケットから辿れる。`;
-    const obs = table(['指標', `前のバージョン（${prev.id}、直前の 1 時間）`, '新しいバージョン（監視期間 2 分）', '設定ファイルの閾値'], [['エラーの率', '0.2%', '0.1%', '1% 未満'], ['応答の時間（p95）', '180 ms', '210 ms', '800 ms 未満'], ['貸し出しの一覧の API（p95）', '240 ms', '260 ms', '800 ms 未満']]);
-    const smoke = table(['スモークテスト（設定ファイルに書いたもの）', '結果'], [['トップの画面が開く', '通った'], ['貸し出しの一覧が返る', '通った'], ['期限切れの行に印が付く', back && r.commit === G.find('R-1')?.commit ? '対象外（戻したバージョンにない機能）' : '通った'], ['貸し出しを 1 件作って消す', '通った']]);
+    const obs = table(['指標', `前のバージョン（${prev.id}、直前の 1 時間）`, '新しいバージョン（監視期間 2 分）', '監視の閾値（infra/alarms.ts）'], [['エラーの率', '0.2%', '0.1%', '1% 未満'], ['応答の時間（p95）', '180 ms', '210 ms', '800 ms 未満'], ['貸し出しの一覧の API（p95）', '240 ms', '260 ms', '800 ms 未満']]);
+    const smoke = table(['スモークテスト（gekko.yml の verify が走らせたもの）', '結果'], [['トップの画面が開く', '通った'], ['貸し出しの一覧が返る', '通った'], ['期限切れの行に印が付く', back && r.commit === G.find('R-1')?.commit ? '対象外（戻したバージョンにない機能）' : '通った'], ['貸し出しを 1 件作って消す', '通った']]);
     const done = r.state === 'done';
     return `${head}
 
 ## 結論
-${done ? `**デプロイは成功した。** いま動いているバージョンは ${r.id}（${c(G.short(r.commit))}）で、${prev.id}（${c(G.short(prev.commit))}）から切り替わった。設定ファイルの確かめ方（ヘルスチェック、スモークテスト、監視期間）は、すべて通った。` : 'まだ走っていない。'}${back && (r.path || []).some((x) => x.reversible !== 'yes') ? ' データの移行で足した延長の回数の列は、データベースに残っている。' : ''}
+${done ? `**デプロイは成功した。** いま動いているバージョンは ${r.id}（${c(G.short(r.commit))}）で、${prev.id}（${c(G.short(prev.commit))}）から切り替わった。gekko.yml の確かめ方（ヘルスチェック、スモークテスト、監視期間）は、すべて通った。` : 'まだ走っていない。'}${back && (r.path || []).some((x) => x.reversible !== 'yes') ? ' データの移行で足した延長の回数の列は、データベースに残っている。' : ''}
 
 ## 実行
 ${table(['項目', '値'], [['実行', c(exec)], ['実行の根拠の署名', signs.join(' / ') || '—'], ['始まり', fmt(start)], ['終わり', until(r.pipe.length - 1)], ['イメージ', c(img(r.commit))]])}
