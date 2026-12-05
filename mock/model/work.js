@@ -41,7 +41,7 @@
     let s = seriesId ? G.series(seriesId) : null;
     if (!s) { s = { id: nid('S'), by: user, name: p.title, adopted: [], base: G.head(), abandoned: null }; S.series.push(s); }
     const w = { id: nid('W'), title: p.title, changes, basis: opts.basis ?? null, by: user, series: s.id, state: 'draft', from: opts.from ?? null, kind: opts.kind ?? 'normal',
-      plan: { purpose: p.purpose, goal: p.goal, done: [...p.done], cutoff: { ...p.cutoff }, steps: [...p.steps], start: { commit: seriesHead(s), agent: 'worker 1.4.0' }, files: p.files, migration: p.migration },
+      plan: { purpose: p.purpose, goal: p.goal, done: [...p.done], cutoff: { ...p.cutoff }, steps: [...p.steps], start: { commit: seriesHead(s), agent: G.agentNow('worker') }, files: p.files, migration: p.migration },
       warn: p.warn && !opts.plan ? { ...p.warn } : null, sigs: {}, log: [], meter: { cost: 0, time: 0, rounds: 0 }, stop: null, result: null };
     Object.assign(w.plan, opts.plan || {});
     if (opts.title) w.title = opts.title;

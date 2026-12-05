@@ -5,7 +5,7 @@
 
   const sigs = (list) => list.map((s) => `<div class="sig"><span class="signed">✓ ${esc(s.label)}: ${esc(s.by)}、${esc(s.at)}</span><span class="mono small muted"> ${esc(s.hash)}</span><span class="sys ${s.ok ? 'ok' : 'ng'}">${s.ok ? '✓ 署名を確かめた（公開鍵 × ハッシュ）' : '✕ 受け付けなかった署名'}</span>
     ${s.answers?.length ? `<details><summary class="small">確かめたこと（${s.answers.length} 項目）</summary><ul class="plain small">${s.answers.map(([q, a]) => `<li>${esc(q)}: <b>${esc(a)}</b></li>`).join('')}</ul></details>` : ''}${s.reason ? `<div class="small">理由: ${esc(s.reason)}</div>` : ''}</div>`).join('');
-  const node = (n) => `<div class="link ${n.bad ? 'bad' : ''} ${n.ext ? 'ext' : ''}"><div class="lv">${LV[n.lv]}</div><div><b>${esc(n.title)}</b>${n.lost ? ` ${P.tag('✕ 失われた（main から消された。記録で辿れる）', 'ng')}` : ''}${n.ext ? ` ${P.tag('計画の承認を経ていない', 'wait')}` : ''}</div>${sigs(n.sigs)}${n.note ? `<div class="small muted">${esc(n.note)}</div>` : ''}${n.kids.length ? `<div class="chain">${n.kids.map(node).join('')}</div>` : ''}</div>`;
+  const node = (n) => `<div class="link ${n.bad ? 'bad' : ''} ${n.ext ? 'ext' : ''}"><div class="lv">${LV[n.lv]}</div><div><b>${P.agentify(esc(n.title))}</b>${n.lost ? ` ${P.tag('✕ 失われた（main から消された。記録で辿れる）', 'ng')}` : ''}${n.ext ? ` ${P.tag('計画の承認を経ていない', 'wait')}` : ''}</div>${sigs(n.sigs)}${n.note ? `<div class="small muted">${esc(n.note)}</div>` : ''}${n.kids.length ? `<div class="chain">${n.kids.map(node).join('')}</div>` : ''}</div>`;
 
   G.views.audit = () => {
     const tr = S.audit?.tree;

@@ -12,7 +12,7 @@
     const codes = [];
     let s = esc(t).replace(/`([^`]+)`/g, (_, x) => { codes.push(x); return `\u0000${codes.length - 1}\u0000`; });
     s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\b([CWMRE]-\d+)\b/g, (id) => (G.find(id) ? P.link(id) : id));
-    return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+    return P.agentify(s).replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
   };
   // 見出しの後ろの印: {fixed} はシステムが読む決まった節、{asking} は AI が尋ねている節
   const head = (lv, t) => {
@@ -166,7 +166,7 @@ ${free}`;
     const head = { done: '達成の基準をすべて満たしたので止まった。採用するか、捨てるか、続けて作業させるかを、レビューで決める。', cutoff: '打ち切りの基準（費用）に当たり、AI の外の見張り役が止めた。結果は途中までで、採用できない。', interrupt: `${st.text}。結果は途中までである。` }[st.kind];
     return `# 作業の報告: ${w.title}
 
-> 作業の AI が、止まったときに書いた。達成の判定は AI の判定で、テストの結果だけは AI の外のビルド環境の記録である。判断はレビューで人が行う。
+> 作業の AI（${w.plan.start.agent}）が、止まったときに書いた。達成の判定は AI の判定で、テストの結果だけは AI の外のビルド環境の記録である。判断はレビューで人が行う。
 
 ## 結論
 ${head}
@@ -237,7 +237,7 @@ ${nums(['実行の直前の突き合わせ（外の変更がないか）', '一�
   };
   const mergeFailMd = (m) => `# 失敗の報告: マージ
 
-> パイプラインの記録を、AI が読んで書いた。
+> パイプラインの記録を、AI（${G.agentNow("reporter")}）が読んで書いた。
 
 ## 結論
 マージは失敗し、main は変わっていない。一時のマージのコミットでビルドとテストをし、成功したときだけ main を進めるためである。
@@ -328,7 +328,7 @@ ${nums(['実行の直前の突き合わせ', 'デプロイ（gekko.yml の手順
     const signs = [['提出', r.sigs.submit], ['承認', r.sigs.approve], ['1 人で戻す', r.sigs.rollback]].filter(([, id]) => id).map(([k, id]) => `${k}: ${G.sig(id).by}（${G.sig(id).at}）`);
     const head = `# 結果の報告: ${back ? `${r.to} のスナップショットに戻す` : `スナップショット ${c(G.short(r.commit))} のデプロイ`}
 
-> パイプラインの記録（Step Functions の実行の履歴、CodeBuild のログ、 gekko.yml の確かめ方の結果）を、AI が読んで書いた。デプロイと戻しは、パイプラインが gekko.yml の手順どおりに行い、AI は間に入っていない。`;
+> パイプラインの記録（Step Functions の実行の履歴、CodeBuild のログ、gekko.yml の確かめ方の結果）を、AI（${G.agentNow("reporter")}）が読んで書いた。デプロイと戻しは、パイプラインが gekko.yml の手順どおりに行い、AI は間に入っていない。`;
     if (r.state === 'running') return `${head}
 
 ## 結論

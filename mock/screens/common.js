@@ -16,7 +16,7 @@
   // 選択肢、推奨、理由のカード。opts: [{label, why, rec, act, arg}]
   P.choice = (q, opts) => `<div class="choice"><div class="q">${esc(q)}</div>${opts.map((o) => `<div class="opt ${o.rec ? 'rec' : ''}"><div>${esc(o.label)}${o.rec ? '<span class="rec-mark">◆ AI の推奨</span>' : ''}</div><div class="why">${esc(o.why)}</div>${P.btn(o.act, 'これにする', { arg: o.arg, cls: o.rec ? 'ai small' : 'ghost small' })}</div>`).join('')}</div>`;
   // AI の発言の中のチケットの番号を、そのチケットへのリンクにする
-  P.linkify = (t) => esc(t).replace(/\b([CWMRE]-\d+)\b/g, (id) => (G.find(id) ? P.link(id) : id));
+  P.linkify = (t) => P.agentify(esc(t).replace(/\b([CWMRE]-\d+)\b/g, (id) => (G.find(id) ? P.link(id) : id)));
   // 会話の吹き出し。最後の発言の選択肢のカードだけを、答えられる形で出す
   // 答えを待つ選択肢のカードは、後ろに発言が足されても（よく頼むことの返事など）出したままにする
   P.msgs = (msgs, u, flash = -1) => msgs.map((m, i) => `<div class="msg ${m.me ? 'me' : 'ai'} ${i === flash ? 'flash' : ''}" data-i="${i}"><span class="avatar ${m.me ? '' : 'ai'}">${m.me ? esc(u[0].toUpperCase()) : 'AI'}</span><div><div class="body">${m.me ? esc(m.text) : P.linkify(m.text)}</div>${m.answer ? '<div class="meta">選択肢から選んだ</div>' : ''}${m.choice && !m.done ? P.choice(m.choice.q, m.choice.opts) : ''}</div></div>`).join('');
@@ -30,7 +30,7 @@
   P.mstate = (m) => ({ draft: P.tag('◆ 下書き', 'wait'), submitted: P.tag('◆ 承認待ち', 'wait'), running: P.tag('◌ パイプライン', 'ai'), done: P.tag('✓ 済み', 'ok'), failed: P.tag('✕ 失敗', 'ng') }[m.state]);
 
   // ---------- ヘッダー ----------
-  const NAV = [['talk', '会話'], ['tickets', 'チケット'], ['series', '作業の系列'], ['external', '外の変更'], ['audit', '監査'], ['settings', '設定'], ['rules', '決まりの表']];
+  const NAV = [['talk', '会話'], ['tickets', 'チケット'], ['series', '作業の系列'], ['external', '外の変更'], ['audit', '監査'], ['config', '構成'], ['rules', '決まりの表']];
   const top = () => {
     const ext = S.externals.filter((e) => e.state === 'open').length;
     const turn = G.myTurn(S.role).length;
@@ -103,7 +103,7 @@
   };
 
   // ---------- 描画 ----------
-  const PAGE = ['home', 'series', 'external', 'audit', 'settings', 'rules'];
+  const PAGE = ['home', 'series', 'external', 'audit', 'rules'];
   G.render = () => {
     document.getElementById('top').innerHTML = top();
     const v = G.views[S.route] ?? G.views.home;

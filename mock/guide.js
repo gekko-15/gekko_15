@@ -144,6 +144,11 @@
           S.docTab = keepTab;
         }
         out.push(`OK ${id}: チケットの画面とタブを ${drawn} 枚描けた`);
+        // 作業チケットが署名したエージェントは、どれも構成のタブにある。構成のタブは、どの項目でも描ける
+        const noAgent = S.works.filter((w) => w.plan?.start?.agent && !G.agent(w.plan.start.agent)).map((w) => w.id);
+        if (noAgent.length) throw new Error(`${noAgent.join('、')} のエージェントのバージョンが構成のタブにない`);
+        const cfgArgs = [...G.AGENTS.map((a) => a.k), 'repo', 'claude-md', 'gekko-yml', 'gekko', 'users', ''];
+        for (const a of cfgArgs) if (!G.views.config(a).includes('class="docbody"') || G.views.config(a).includes('見つからない')) throw new Error(`構成のタブの「${a}」が描けない`);
         // どの人の会話の画面も描ける。開発者のシナリオでは、まとめが 1 回以上縮む
         const keepRole = S.role;
         for (const u of Object.keys(S.conv)) { S.role = u; G.views.talk(); }
