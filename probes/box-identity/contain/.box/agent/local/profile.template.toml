@@ -1,0 +1,60 @@
+# 段階 4a の試し（U16、U17、U7、U14）を、Box の中で動かすプロファイル。
+# setup.sh が、__ECHO_HOST__ を MCP サーバーの代わりのホストに置き換えて profile.toml を作る。
+# agentcore build と deploy が、profile.toml をもとに AgentCore Runtime のプロファイルを作る。
+# 箱の外のランチャー（launcher.py）が 8080 で呼び出しを受け、箱の中のエージェントへは 8090 で渡す。
+packs = ["@box/base"]
+policies = ["aws-metadata-block.dw", "probe.dw", "handoff.dw"]
+
+[profile]
+name = "gekko15boxid-agent"
+
+[project]
+access = "read"
+
+[agent]
+command = ["/usr/local/bin/node", "${{ workspace }}/agent.js"]
+
+[agent.env]
+PORT = "8081"
+CLAUDE_CONFIG_DIR = "${{ storage.config }}"
+CLAUDE_CODE_TMPDIR = "${{ storage.tmp }}"
+TMPDIR = "${{ storage.tmp }}"
+PROBE_WORK = "${{ storage.work }}"
+PROBE_HANDOFF = "/home/bedrock_agentcore/handoff"
+PROBE_MCP_HOST = "__ECHO_HOST__"
+DISABLE_AUTOUPDATER = "1"
+IS_SANDBOX = "1"
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
+PATH = "/usr/local/bin:/usr/bin:/bin"
+
+[agent.filesystem]
+read = ["${{ workspace }}", "/usr/local/lib", "/usr/local/bin", "/usr/lib/aarch64-linux-gnu", "~/handoff"]
+# 箱の外のランチャーが置いたワーキングコピー。AI はここで読み書きし、差分は箱の外で取る。
+write = ["~/handoff"]
+read_file = [
+    "/etc/hosts",
+    { path = "/etc/resolv.conf", optional = true },
+    { path = "/etc/nsswitch.conf", optional = true },
+    { path = "/etc/passwd", optional = true },
+    { path = "/etc/ssl/certs/ca-certificates.crt", optional = true },
+]
+exec = ["/usr/local/bin", "/usr/local/lib", "/usr/lib/aarch64-linux-gnu"]
+
+[storage]
+directories = ["config", "tmp", "work"]
+
+# 箱の外のランチャーだけが呼ぶ。外からの呼び出しは、ランチャーの 8080 で受ける。
+[[agent.ingress]]
+listen = "127.0.0.1:8090"
+workload_port = 8081
+
+# 推論。箱の中の CLAUDE_CODE_OAUTH_TOKEN は代用の文字列で、sk-ant-oat01- で始まる。
+[egress.anthropic-subscription]
+destinations = ["api.anthropic.com"]
+secret.ref = "env://CLAUDE_CODE_OAUTH_TOKEN"
+secret.phantom_prefix = "sk-ant-oat01-"
+secret.inject = "always"
+
+# MCP サーバーの代わり（受けた見出しを返す Lambda）。秘密は付けない。
+[egress.mcp]
+destinations = ["__ECHO_HOST__"]

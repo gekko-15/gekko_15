@@ -1,0 +1,86 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: "gekko_15 stage 4a probe: an echo endpoint standing in for the MCP server, and a bucket for working copy bundles"
+Resources:
+  # MCP サーバーの代わり。受けた見出しの名前と、Authorization と x-gekko-token の指紋だけを返す。値は返さず、ログにも書かない。
+  EchoRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub '${EchoLogs.Arn}:*'
+  EchoLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    Properties:
+      LogGroupName: /aws/lambda/gekko15-s4a-echo
+      RetentionInDays: 7
+  Echo:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: gekko15-s4a-echo
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 10
+      Role: !GetAtt EchoRole.Arn
+      LoggingConfig: { LogGroup: !Ref EchoLogs }
+      Code:
+        ZipFile: |
+          const crypto = require('node:crypto');
+          const fp = (s) => s == null ? null : { sha256_16: crypto.createHash('sha256').update(s).digest('hex').slice(0, 16), length: s.length };
+          exports.handler = async (event) => {
+            const h = event.headers ?? {};
+            const auth = h.authorization ?? null;
+            const scheme = auth ? auth.split(' ')[0] : null;
+            const bearer = scheme === 'Bearer' ? auth.slice(7) : null;
+            const body = {
+              method: event.requestContext?.http?.method, path: event.rawPath,
+              headerNames: Object.keys(h).sort(),
+              authorization: auth ? { scheme, bearer: fp(bearer) } : null,
+              xGekkoToken: fp(h['x-gekko-token'] ?? null),
+              sourceIp: event.requestContext?.http?.sourceIp ? 'present' : null,
+            };
+            return { statusCode: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
+          };
+  EchoUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt Echo.Arn
+      AuthType: NONE
+  EchoUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Echo
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+  EchoInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Echo
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+  # ワーキングコピーの bundle を置く。1 日で消える。
+  BundleBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration:
+        Rules: [{ Id: expire, Status: Enabled, ExpirationInDays: 1 }]
+Outputs:
+  EchoUrl: { Value: !GetAtt EchoUrl.FunctionUrl }
+  BucketName: { Value: !Ref BundleBucket }

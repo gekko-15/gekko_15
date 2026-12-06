@@ -1,0 +1,6 @@
+node_modules/
+.state*.json
+.out/
+# setup.sh がひな形から作る。MCP の代わりのホストが入る
+contain/agentcore/agentcore.json
+contain/.box/agent/local/profile.toml
