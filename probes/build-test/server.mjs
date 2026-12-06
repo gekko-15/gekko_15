@@ -55,13 +55,14 @@ const secs = (a, b) => (a && b ? Math.round((new Date(b) - new Date(a)) / 100) /
 async function logTail(build, lines) {
   const stream = build.logs?.streamName;
   if (!stream) return '(ログがない)';
-  // ログの書き込みは、ビルドの終わりより少し遅れることがある
+  // ログの書き込みは、ビルドの終わりより少し遅れることがある。buildspec が最後に出す行を目印にする。
+  // Lambda コンピューティングのログには「Phase complete: BUILD」が出ないので、目印にしない
   for (let i = 0; i < 5; i++) {
     const r = await logs.send(new GetLogEventsCommand({
       logGroupName: cfg.logGroup, logStreamName: stream, startFromHead: false, limit: lines,
     }));
     const text = r.events.map((e) => e.message.trimEnd()).join('\n');
-    if (text.includes('Phase complete: BUILD') || i === 4) return text;
+    if (text.includes('gekko: テストの終了コード') || text.includes('gekko: gekko.yml に test がない') || i === 4) return text;
     await sleep(2000);
   }
 }

@@ -1,3 +1,6 @@
 node_modules/
 .probe.json
 results.jsonl
+kinds.jsonl
+results-*.jsonl
+kinds-*.jsonl
