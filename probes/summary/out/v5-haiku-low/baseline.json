@@ -1,0 +1,68 @@
+{
+ "at": "2026-12-06T11:36:36.887Z",
+ "n": 3,
+ "model": "haiku",
+ "effort": "low",
+ "lean": true,
+ "replyFrom": "out/v0/baseline.json",
+ "fixed": {
+  "summary": {
+   "inputTokens": 2480,
+   "apiMs": 1368
+  },
+  "reply": {
+   "inputTokens": 1494,
+   "apiMs": 3281
+  }
+ },
+ "runs": {
+  "summary": [
+   {
+    "tokens": {
+     "input": 2,
+     "cacheWrite": 511,
+     "cacheRead": 1967,
+     "output": 149,
+     "total": 2629,
+     "thinking": 95
+    },
+    "apiMs": 3031,
+    "costUsd": 0.00042776999999999995,
+    "out": {
+     "ops": []
+    }
+   },
+   {
+    "tokens": {
+     "input": 2,
+     "cacheWrite": 511,
+     "cacheRead": 1967,
+     "output": 130,
+     "total": 2610,
+     "thinking": 76
+    },
+    "apiMs": 1230,
+    "costUsd": 0.00018706999999999998,
+    "out": {
+     "ops": []
+    }
+   },
+   {
+    "tokens": {
+     "input": 2,
+     "cacheWrite": 510,
+     "cacheRead": 1967,
+     "output": 135,
+     "total": 2614,
+     "thinking": 81
+    },
+    "apiMs": 1368,
+    "costUsd": 0.00018937,
+    "out": {
+     "ops": []
+    }
+   }
+  ],
+  "reply": []
+ }
+}
