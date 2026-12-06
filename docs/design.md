@@ -168,7 +168,8 @@ running_version:
 - Cognito の passkey のログインに固定費がかからないか（[U15](knowledge/unknowns.md)）。
 - 会話の AI の交換で、JWT-SVID を actor にできるか（[U8](knowledge/unknowns.md)）。
 - ブランチ保護の下で、マージの GitHub App が main の参照を進められるか（[U3](knowledge/unknowns.md)）。
-- 「採用してマージに出す」のように操作をまとめるか（[要件定義 7 節](requirements.md#7-未決事項)）。
+- Box と身元のテンプレートを同じ Runtime に付け、JWT-SVID を Box の外でだけ取れるか（[U16](knowledge/unknowns.md)）。
+- Box のゲートウェイの経路で、IdP のトークンが MCP サーバーまで届くか（[U17](knowledge/unknowns.md)）。
 
 ## 12. 要件との対応
 | 要件 | 設計の節 |
