@@ -1,0 +1,51 @@
+# 段階 2.7 の閉じ込めの検査を、Box の中で動かすプロファイル。
+# agentcore build と deploy が、これをもとに AgentCore Runtime のプロファイルを作る。
+# 推論のトークンの本物は、箱の中に入れない。下の anthropic-subscription のルートの秘密は、
+# 配備のときに AgentCore Identity の API キーになり、ゲートウェイが箱の外で要求に付ける。
+packs = ["@box/base"]
+policies = ["aws-metadata-block.dw", "probe.dw"]
+
+[profile]
+name = "gekko15contain-agent"
+
+[project]
+access = "read"
+
+[agent]
+command = ["/usr/local/bin/node", "${{ workspace }}/agent.mjs"]
+
+[agent.env]
+PORT = "8081"
+# Node の fetch を、Box が渡すプロキシの変数に従わせる。
+NODE_USE_ENV_PROXY = "1"
+# Claude Code の設定と一時ファイルの置き場所（下の storage）。
+CLAUDE_CONFIG_DIR = "${{ storage.config }}"
+CLAUDE_CODE_TMPDIR = "${{ storage.tmp }}"
+TMPDIR = "${{ storage.tmp }}"
+DISABLE_AUTOUPDATER = "1"
+IS_SANDBOX = "1"
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
+PATH = "/usr/local/bin:/usr/bin:/bin"
+
+[agent.filesystem]
+read = ["${{ workspace }}", "/usr/local/lib", "/usr/local/bin", "/usr/lib/aarch64-linux-gnu", "/etc"]
+exec = ["/usr/local/bin", "/usr/local/lib", "/usr/lib/aarch64-linux-gnu"]
+
+[storage]
+directories = ["config", "tmp"]
+
+[[agent.ingress]]
+listen = "0.0.0.0:8080"
+workload_port = 8081
+
+# 推論。@box/claude-subscription と同じ中身を、ここに書く。
+# 箱の中の CLAUDE_CODE_OAUTH_TOKEN は代用の文字列で、sk-ant-oat01- で始まる。
+[egress.anthropic-subscription]
+destinations = ["api.anthropic.com"]
+secret.ref = "env://CLAUDE_CODE_OAUTH_TOKEN"
+secret.phantom_prefix = "sk-ant-oat01-"
+secret.inject = "always"
+
+# MCP サーバーの代わりに許すホスト。秘密は付けない。
+[egress.github]
+destinations = ["api.github.com"]

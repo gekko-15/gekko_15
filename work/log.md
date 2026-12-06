@@ -244,3 +244,11 @@
   - 身元のプロバイダーの一覧は、読み取りの API で取れた（0 件）。東京の AgentCore Runtime で身元のテンプレートを付けられるかは、資料に対応リージョンの記載がなく、Runtime を作ってみないと分からない。
   - 出典: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-box.html 、https://strandsagents.com/docs/user-guide/box/how-box-works/ 、https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-agentcore.html 、https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-create-provider.html 、https://docs.aws.amazon.com/STS/latest/APIReference/API_GetWebIdentityToken.html
 - 2026-12-06: 段階 2.7 を、手順 1 を終えたところで中断した。所要時間の見込み（3〜4 時間）を聞いた持ち主の判断による。再開するときは、手順 2（作るものの承認）から始める。作るもの、費用、Secrets Manager の月額の固定費（試しの間だけ）を、持ち主にまだ承認されていない。段階 2.5 の試しの資源（東京の 2 つのスタック）は残している。
+- 2026-12-06: 段階 2.7 の手順 2。作るものと費用の見込み（試しの全体で 1 ドル未満）を、持ち主が承認した。作るものは、閉じ込めの Runtime とその部品、身元のプロバイダーとテンプレートと 2 つ目の Runtime である。Secrets Manager の秘密 1 つの月額の固定費も、試しの間だけ認めた（時間で按分）。推論のトークンを入れる作業と、資源を作るコマンドは持ち主が流す。
+- 2026-12-06: 段階 2.7 の手順 3（試しのコード）。`probes/contain-identity/` に、閉じ込めと身元の試しのコードと README を置いた。AWS の資源はまだ作っていない。コードを書く前に、Box 0.3.3 の配布物と AgentCore の CLI（1.6.0）の中身を読んで、次のことを確かめた。
+  - Box には、Claude のサブスクリプションで推論するパック（`@box/claude-subscription`）がある。`claude setup-token` のトークンを `api.anthropic.com` への要求に付け、AI には `sk-ant-oat01-` で始まる代用の文字列を見せる。
+  - AgentCore Runtime の上では、CLI が Box の外向きのルートを 1 つずつ AgentCore Gateway のターゲットにする。`env://` の秘密は、配備のときに AgentCore Identity の API キーになり、ゲートウェイが箱の外で付ける。推論のトークンの本物は、コンテナーに入らない。手順 2 で想定した、Box が Secrets Manager から読む形（`aws-secretsmanager://`）は使わない。
+  - CLI は、Bedrock のルートを常に足す（`modelProvider` が Bedrock のとき）。許すホストは、推論、`api.github.com`、Bedrock の 3 つになる。
+  - 身元つきの資格情報は、AgentCore SDK（Python の `bedrock-agentcore` 1.30.0）が、呼び出しの見出しの暗号化された文脈と引き換えに取る。SDK を import する前に取った資格情報や、明示した鍵は、身元のない実行ロールのものになる。
+  - アカウントの外向きの Web ID 連携（`GetWebIdentityToken` の前提）は、すでに有効だった。
+  - 手元で `box` を動かす操作（PATH への導入、scratchpad での展開）は、Claude Code の自動モードで止まった。`agentcore build` と `deploy` は Box を要するので、持ち主が流す。
