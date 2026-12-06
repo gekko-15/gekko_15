@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: gekko_15 段階 2.5 の試し。AI の外で、対象のリポジトリのテストを走らせるビルド環境。
+Parameters:
+  RepoUrl: { Type: String, Description: 対象の公開リポジトリの clone の URL }
+  TestTableName: { Type: String }
+  TestTableArn: { Type: String }
+Resources:
+  PatchBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration:
+        Rules: [{ Id: expire, Status: Enabled, ExpirationInDays: 1 }]
+  BuildLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    Properties: { RetentionInDays: 7 }
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: build
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub '${BuildLogs.Arn}:*'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${PatchBucket.Arn}/patches/*'
+              # テスト用の資格情報は、ビルド環境だけが持つ。AI の実行環境には渡さない
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:UpdateItem]
+                Resource: !Ref TestTableArn
+  TestProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      ServiceRole: !GetAtt BuildRole.Arn
+      Artifacts: { Type: NO_ARTIFACTS }
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref BuildLogs }
+      # 既定は Lambda コンピューティング。EC2 との比較は、StartBuild の上書きで切り替える
+      Environment:
+        Type: ARM_LAMBDA_CONTAINER
+        ComputeType: BUILD_LAMBDA_1GB
+        Image: aws/codebuild/amazonlinux-aarch64-lambda-standard:nodejs24
+        EnvironmentVariables:
+          - { Name: REPO_URL, Value: !Ref RepoUrl }
+          - { Name: PATCH_BUCKET, Value: !Ref PatchBucket }
+          - { Name: TEST_TABLE_NAME, Value: !Ref TestTableName }
+          - { Name: START_COMMIT, Value: '' }
+          - { Name: PATCH_KEY, Value: '' }
+      Source:
+        Type: NO_SOURCE
+        BuildSpec: |
+          version: 0.2
+          env:
+            shell: bash
+          phases:
+            build:
+              commands:
+                - |
+                  set -euo pipefail
+                  # Lambda コンピューティングは /tmp の外に書けないので、作業はすべて /tmp で行う
+                  export HOME=/tmp/home npm_config_cache=/tmp/npm-cache
+                  mkdir -p "$HOME"
+                  W=/tmp/work; rm -rf "$W"
+                  echo "gekko: 出発のコミット $START_COMMIT を取る"
+                  git clone --quiet "$REPO_URL" "$W"
+                  cd "$W"
+                  git -c advice.detachedHead=false checkout --quiet "$START_COMMIT"
+                  # テストのコマンドは、パッチを当てる前（署名した出発のコミット）の gekko.yml から読む
+                  TEST_CMD=$(sed -n -E 's/^test:[[:space:]]*([^#]*[^#[:space:]]).*$/\1/p' gekko.yml | head -n 1)
+                  [ -n "$TEST_CMD" ] || { echo "gekko: gekko.yml に test がない"; exit 2; }
+                  echo "gekko: テストのコマンド: $TEST_CMD"
+                  aws s3 cp --quiet "s3://$PATCH_BUCKET/$PATCH_KEY" /tmp/patch.diff
+                  if [ -s /tmp/patch.diff ]; then git apply --whitespace=nowarn /tmp/patch.diff; fi
+                  echo "gekko: パッチで変わったファイル:"; git status --short
+                  T0=$(date +%s)
+                  set +e; bash -c "$TEST_CMD"; RC=$?; set -e
+                  echo "gekko: テストの終了コード $RC、$(( $(date +%s) - T0 )) 秒"
+                  exit $RC
+Outputs:
+  ProjectName: { Value: !Ref TestProject }
+  BucketName: { Value: !Ref PatchBucket }
+  LogGroupName: { Value: !Ref BuildLogs }
