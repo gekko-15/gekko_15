@@ -47,7 +47,7 @@ for (const role of ['writer', 'merger']) {
 // 対象とルールと有効かを、公開の API で読む。例外（bypass）は管理者の権限がないと読めないので、U3 の試しで振る舞いを見る。
 const WANT = {
   'gekko-main': { include: ['~DEFAULT_BRANCH'], rules: ['deletion', 'non_fast_forward', 'update'] },
-  'gekko-series': { include: ['refs/heads/gekko/**'], rules: ['creation', 'deletion', 'update'] },
+  'gekko-series': { include: ['refs/heads/gekko/**', 'refs/heads/gekko/**/*'], rules: ['creation', 'deletion', 'update'] },
 };
 const rs = await gh(`/repos/${OWNER}/${REPO}/rulesets`);
 check('sample-api のルールセットが 2 つ', rs.status === 200 && rs.body.length === 2, rs.body?.map?.((r) => r.name));

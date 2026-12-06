@@ -44,7 +44,7 @@ sample-api の **Settings → Rules → Rulesets → New branch ruleset** で、
 | 名前 | Target branches | Rules | Bypass list |
 |---|---|---|---|
 | `gekko-main` | Include default branch | Restrict updates、Restrict deletions、Block force pushes | マージ用の App（Always allow） |
-| `gekko-series` | Include by pattern: `gekko/**` | Restrict creations、Restrict updates、Restrict deletions | 書き込み用の App（Always allow） |
+| `gekko-series` | Include by pattern: `gekko/**` と `gekko/**/*`（`gekko/**` だけでは 2 段以上のブランチに効かない。事実 6-8） | Restrict creations、Restrict updates、Restrict deletions | 書き込み用の App（Always allow） |
 
 「Require a pull request before merging」などの、ほかのルールは付けない。
 
@@ -58,4 +58,13 @@ sample-api の **Settings → Advanced Security** を開く（画面によって
 - 2 つの App が sample-api に入っていて、権限が Contents の読み書きだけである（App の鍵で自分の設定を読む）。
 - sample-api のルールセットが 2 つあり、対象とルールが上の表のとおりである（公開の API で読む）。
 
-U3 の試しは、main に試しのコミットを足す。何を足し、どう戻すかを示し、承認を得てから流す。
+確かめるスクリプトは `node check-apps.mjs` である。
+
+## U3 の試し
+`node u3.mjs` を流す。main に試しのコミットを足すので、流す前に持ち主の承認を得る。
+
+- 書き込み用の App で系列のブランチを 3 つとマージのコミットを作り、マージ用の App で main を進める（系列 1 つと 2 つ）。
+- 書き込み用の App で main を進める、main を戻す、マージ用の App で `gekko/` のブランチを作る、の 3 つが拒まれるかを見る。
+- 最後に、試しのファイルを消すコミットで main の中身を元に戻し、試しのブランチを消す。結果は `.out/` に書く。
+
+持ち主の直接の push が拒まれるかは、持ち主が手元の clone から空のコミットを push して見る。
