@@ -52,7 +52,7 @@
     // 左は一覧だけ。右の一番左のタブは概要（メタ情報）で、その右にファイルを並べる
     const left = list(cur) + (av || cur === 'claude-md' || cur === 'gekko-yml' || OTHER[cur] ? '' : '<p class="muted">見つからない</p>');
     const tabs = av ? agentTabs(av) : cur === 'claude-md' ? [{ k: 'info', title: '概要', html: repoInfo(cur) }, { k: 'claude', title: 'CLAUDE.md', md: c.claudeMd.join('\n'), by: `main ${G.short(c.commit)}` }] : cur === 'gekko-yml' ? [{ k: 'info', title: '概要', html: repoInfo(cur) }, { k: 'yml', title: 'gekko.yml', html: `<pre class="diff">${esc(c.yml)}</pre>` }] : OTHER[cur] ? [{ k: 'info', title: '概要', html: OTHER[cur]() }] : [];
-    return `<div class="head"><h1>構成</h1><span class="small muted">gekko がこのリポジトリをどう動かすか（今の構成）</span></div>
+    return `${P.refHead('構成', '読むだけ。gekko がこのリポジトリをどう動かすか（今の構成）')}
       ${P.split(left, { id: `cfg:${cur}` }, tabs, tabs[0]?.k)}`;
   };
 })(window.G);

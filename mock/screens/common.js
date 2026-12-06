@@ -30,12 +30,16 @@
   P.mstate = (m) => ({ draft: P.tag('◆ 下書き', 'wait'), submitted: P.tag('◆ 承認待ち', 'wait'), running: P.tag('◌ パイプライン', 'ai'), done: P.tag('✓ 済み', 'ok'), failed: P.tag('✕ 失敗', 'ng') }[m.state]);
 
   // ---------- ヘッダー ----------
-  const NAV = [['talk', '会話'], ['tickets', 'チケット'], ['series', '作業の系列'], ['external', '外の変更'], ['audit', '監査'], ['config', '構成'], ['rules', '決まりの表']];
+  // 業務の画面と、参照の画面（業務の操作がなく、読むだけ）を分けて並べる
+  const NAV = [['talk', '会話'], ['tickets', 'チケット'], ['series', '作業の系列'], ['external', '外の変更'], ['audit', '監査']];
+  const REF = [['config', '構成'], ['rules', '決まりの表']];
+  P.refHead = (title, sub) => `<div class="head"><h1>${title}</h1>${P.tag('参照', 'ref')}<span class="small muted">${sub}</span></div>`;
   const top = () => {
     const ext = S.externals.filter((e) => e.state === 'open').length;
     const turn = G.myTurn(S.role).length;
     return `<a class="brand" href="#/home" title="ホームへ">gekko<span class="mono">mock</span></a>
       <nav class="routes">${NAV.map(([k, l]) => `<a href="#/${k}" class="${S.route === k || (k === 'tickets' && ['change', 'work', 'merge', 'release'].includes(S.route)) ? 'on' : ''}">${l}${k === 'external' && ext ? `<span class="count ${G.blocked() ? 'ng' : ''}">${ext}</span>` : ''}${k === 'tickets' && turn ? `<span class="count">${turn}</span>` : ''}</a>`).join('')}</nav>
+      <nav class="routes ref" aria-label="参照（読むだけ）"><span class="reflabel">参照</span>${REF.map(([k, l]) => `<a href="#/${k}" class="${S.route === k ? 'on' : ''}">${l}</a>`).join('')}</nav>
       <div class="spacer"></div>
       <span class="small muted">${esc(G.APP.name)} ・ 動いているバージョン ${G.short(G.viewRunning().commit)}${G.viewRunning().release ? `（${G.viewRunning().release}）` : '（外）'} ・ ${G.clock()}</span>
       <span class="role">${P.who(S.role)}<span class="small muted">${G.USERS[S.role].label}</span></span>`;
