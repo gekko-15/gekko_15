@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: gekko_15 段階 2.5 の試し。AI の外で、対象のリポジトリのテストを走らせるビルド環境。
+Description: "gekko_15 stage 2.5 probe: a build environment that runs the target repository tests outside the AI"
 Parameters:
-  RepoUrl: { Type: String, Description: 対象の公開リポジトリの clone の URL }
+  RepoUrl: { Type: String, Description: Clone URL of the target public repository }
   TestTableName: { Type: String }
   TestTableArn: { Type: String }
 Resources:

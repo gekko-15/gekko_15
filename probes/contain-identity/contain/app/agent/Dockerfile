@@ -38,7 +38,7 @@ RUN . /tmp/box-release.env \
        fi \
     && rm /tmp/box-release.env
 
-COPY --chown=bedrock_agentcore:bedrock_agentcore agent.mjs ./
+COPY --chown=bedrock_agentcore:bedrock_agentcore package.json agent.js ./
 
 # The box profile, its policy files, and the generated @box/agentcore pack, which build and deploy
 # stage in the box dist folder; dev stages the runtime's .box/<runtime>/local/profile.toml there.

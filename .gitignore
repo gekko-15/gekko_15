@@ -8,3 +8,6 @@ coverage/
 *.log
 .DS_Store
 .local/
+
+# 検証の題材のアプリ。別の公開リポジトリ（gekko-15/sample-api）の clone を置く。gekko_15 には含めない。
+sample-api/

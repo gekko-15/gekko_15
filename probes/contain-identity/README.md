@@ -4,7 +4,7 @@
 
 ## 要旨
 - **試しは 2 つに分かれる。** 閉じ込め（`contain/`）と身元（`identity/`）を、別々の AgentCore Runtime で試す。AgentCore の CLI が、身元のテンプレートを Runtime に付けられないためである。
-- **閉じ込め:** Strands Box の中で、検査のプログラム（`agent.mjs`）が Claude Code を動かし、通信とトークンの検査を走らせて JSON で返す。`judge.mjs` が、計画の検査の表に照らして判定する。
+- **閉じ込め:** Strands Box の中で、検査のプログラム（`agent.js`）が Claude Code を動かし、通信とトークンの検査を走らせて JSON で返す。`judge.mjs` が、計画の検査の表に照らして判定する。
 - **身元:** Runtime の中のエージェント（`agent/main.py`）が JWT-SVID を取って返す。`invoke.mjs` が、手元の IdP の代わり（`idp.mjs`）に出して判定する。
 - **推論のトークンの本物は、コンテナーに入らない。** 配備のときに AgentCore Identity の API キーとして入り、Box のゲートウェイ（AgentCore Gateway）が箱の外で要求に付ける。箱の中の AI には、`sk-ant-oat01-` で始まる代用の文字列だけが見える。
 - **費用:** どちらも使った分だけの課金である。月額の固定費は、AgentCore Identity が API キーを置く Secrets Manager の秘密 1 つで、時間で按分される。
@@ -47,5 +47,7 @@
 ## 片付け方
 片付けは、身元、閉じ込めの順に行い、消した後に残っていないことを一覧で確かめる。
 1. **身元:** `identity/` で `node destroy.mjs` を流す。Runtime、コードの zip、ロール、テンプレート、プロバイダーの順に消し、残りの件数を出す。すべて消えると、`.state.json` を `.state.destroyed.json` に改名する。
-2. **閉じ込め:** `contain/` で配備したスタックを消す。スタックの名前、API キーの資格情報、ECR のイメージは、最初の配備の後にこの節へ書き足す。
-3. **トークン:** 試しが終わったら、`claude setup-token` で作ったトークンを claude.ai の設定から無効にし、`contain/agentcore/.env.local` を消す。
+2. **閉じ込め:** スタック `AgentCore-gekko15contain-default` を消す（`aws cloudformation delete-stack`）。イメージのリポジトリは空にしてから消え、暗号化の KMS のキーは削除待ち（30 日）に入る。
+3. **トークンの資格情報:** スタックの外にある API キーの資格情報 `gekko15contain_default_anthropic-subscription` を消す（`aws bedrock-agentcore-control delete-api-key-credential-provider`）。Secrets Manager の秘密は削除の予定に入る。
+4. **ロググループ:** スタックを消しても残るロググループを消す。名前は `/aws/bedrock-agentcore/runtimes/gekko15`、`/aws/codebuild/AgentCore-gekko15contain`、`/aws/lambda/AgentCore-gekko15contain` で始まる。
+5. **トークン:** 試しが終わったら、`claude setup-token` で作ったトークンを claude.ai の設定から無効にし、`contain/agentcore/.env.local` を消す。

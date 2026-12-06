@@ -252,3 +252,17 @@
   - 身元つきの資格情報は、AgentCore SDK（Python の `bedrock-agentcore` 1.30.0）が、呼び出しの見出しの暗号化された文脈と引き換えに取る。SDK を import する前に取った資格情報や、明示した鍵は、身元のない実行ロールのものになる。
   - アカウントの外向きの Web ID 連携（`GetWebIdentityToken` の前提）は、すでに有効だった。
   - 手元で `box` を動かす操作（PATH への導入、scratchpad での展開）は、Claude Code の自動モードで止まった。`agentcore build` と `deploy` は Box を要するので、持ち主が流す。
+- 2026-12-06: 段階 2.7 の手順 4（実測）。閉じ込めと身元の Runtime を東京に作り、検査を流した。閉じ込めの配備は持ち主の 1 回目が失敗し、こちらが直して流し直した。身元の資源は持ち主が `create.mjs` で作った。
+  - 1 回目の配備の失敗: プロファイルで `/etc` 全体の読み取りを許したため、Box が起動時に拒んで終了した（`error[B0102]`、システムのルートの下は丸ごと許せない）。Runtime の作成が「The runtime process exited unexpectedly」で失敗し、スタックが巻き戻った。読むファイルを 1 つずつ許す形に直した。CLI が受けるエントリーポイントは `.py`、`.ts`、`.js` だけで、`NODE_USE_ENV_PROXY` は Box が自分で設定するのでプロファイルに書けない。
+  - Claude Code で動くか: Box の中の Claude Code（2.1.337）が、サブスクリプションのトークンの代用の文字列で推論し、答えを返した（17 秒）。
+  - 絞れるか: 許したホスト（`api.anthropic.com`、`api.github.com`）には届いた。許していないホスト（example.com、www.google.com、sts.amazonaws.com）は、Box が既定の拒否で拒んだ。Runtime のログに拒否の記録が残った。プロキシを無視した直接の接続は、名前の解決も IP への接続（ENETUNREACH）もできなかった。メタデータ（169.254.169.254、169.254.170.2、fd00:ec2::254）は、プロキシ経由でも直接でも届かなかった。169.254.170.2 は、足した規則（`probe.dw`）で拒まれた。
+  - トークン: 箱の中の `CLAUDE_CODE_OAUTH_TOKEN` は代用の文字列で、本物とは指紋（SHA-256）が違った。環境変数とファイルを探して見つかった `sk-ant-` の文字列は、この代用の 1 つだけだった。箱の外のプロセス（PID 1）の環境変数は、AI のプロセスから読めなかった。
+  - 固定費: Box、Runtime、ゲートウェイには月額の固定費がない。配備にはほかに 2 つの固定費がついた。1 つは、推論のトークンを置く Secrets Manager の秘密である（AgentCore Identity が作る、月 0.40 ドル）。もう 1 つは、KMS のカスタマー管理キーである（月 1 ドル）。CLI の CDK の部品が、イメージのリポジトリの暗号化に作る。KMS のキーは承認の範囲の外だった。CLI は、アカウントの CloudWatch Transaction Search も有効にした。課金は送ったスパンの量で決まり、試しの Runtime はトレースを送らない設定にした。
+  - 身元: Runtime の中で、身元つきの資格情報で JWT-SVID を取れた。`sub` は `spiffe://<アカウント>.aws.internal/ap-northeast-1/bedrock-agentcore/runtime/<Runtime 名>/<Runtime ID>` の形だった。手元の検証のスクリプトが、署名、`iss`、`aud`、`exp`、`sub` を確かめ、ロールを `scope` に入れたトークンを発行した。期限の後の時刻と、別の `aud` では拒んだ。身元のない実行ロールの資格情報では、STS が JWT-SVID を拒んだ。持ち主の手元の資格情報でも同じだった（「The caller's session does not carry a workload identity.」）。どちらの資格情報で取ったロールの単位のトークンも、`iss` が違うので検証のスクリプトが拒んだ。
+  - 身元のない資格情報: AgentCore SDK を import する前に、エージェントのコードは実行ロールの資格情報（身元なし）を取れた。資料にある preview の制約どおりである。Box の中の AI は、メタデータに届かないので取れない。
+  - 判定: 計画の 6 節の基準のうち、「Claude Code で動くか」「絞れるか」「身元」は満たした。「固定費」は満たさなかった。Box とその部品には固定費がないが、配備の全体では、月 1.4 ドルの固定費（秘密 1 つと KMS のキー 1 つ）がつく。扱いは持ち主が決める。
+- 2026-12-06: 段階 2.7 の試しの資源を片付けた。持ち主の承認による。身元の資源（Runtime、プロバイダー、テンプレート、ロール、コード）、閉じ込めのスタック、トークンの資格情報、残ったロググループ 6 つを消した。KMS のキー 2 つ（失敗した 1 回目の配備の分を含む）は削除待ち、Secrets Manager の秘密は削除の予定に入った。一覧で、Runtime、ゲートウェイ、資格情報、身元のプロバイダーが 0 件であることを確かめた。段階 2.5 の 2 つのスタックは残している。
+  - 消えた Runtime に `DeleteAgentRuntime` を送ると、NotFound ではなく AccessDenied が返った。`destroy.mjs` は、一覧にあるときだけ消す形に直した。
+  - テンプレートの一覧（`ListWorkloadIdentityTemplates`）は、プロバイダーの ARN を要る。
+  - 段階 2.5 の 2 つのスタックの説明が、日本語で化けていた。テンプレートの説明を英語にした（`probes/build-test/stack.yaml` と sample-api の `infra/test-resources.yaml`）。AWS 上の表示は、次にスタックを更新したときに直る。
+- 2026-12-06: 段階 2.7 を完了とした。基準のうち「固定費」は満たさなかったが、月 1.4 ドル（Secrets Manager の秘密 1 つと KMS のキー 1 つ）を、使わない間の費用として許した。持ち主の判断による。合格の基準そのものは変えていない。

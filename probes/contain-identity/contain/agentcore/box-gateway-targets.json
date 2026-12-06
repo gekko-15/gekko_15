@@ -1,3 +1,6 @@
 {
-  "agent-box-egress": []
+  "agent-box-egress": [
+    "egress-github",
+    "egress-anthropic-subscription"
+  ]
 }

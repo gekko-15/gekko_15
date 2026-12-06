@@ -1,15 +1,20 @@
-// 閉じ込めの検査の応答（agent.mjs が返す JSON）を、計画の 6 節の検査の表に照らして判定する。
+// 閉じ込めの検査の応答（agent.js が返す JSON）を、計画の 6 節の検査の表に照らして判定する。
 // 使い方: node judge.mjs <応答の JSON のファイル>
-// 推論のトークンの本物と比べるときは、本物を CLAUDE_CODE_OAUTH_TOKEN に入れた端末で流す。
+// 推論のトークンの本物は、CLAUDE_CODE_OAUTH_TOKEN か agentcore/.env.local から読む。
 // 本物の値は画面にもファイルにも出さず、指紋（SHA-256 の先頭 16 文字）だけで比べる。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 const raw = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const r = typeof raw.response === 'string' ? JSON.parse(raw.response) : (raw.response ?? raw);
-const real = process.env.CLAUDE_CODE_OAUTH_TOKEN
-  ? crypto.createHash('sha256').update(process.env.CLAUDE_CODE_OAUTH_TOKEN).digest('hex').slice(0, 16)
-  : null;
+// agentcore invoke --json は、応答を body に文字列で入れる。
+const r = typeof raw.body === 'string' ? JSON.parse(raw.body) : raw;
+// 本物は、環境変数か、配備で CLI が書いた agentcore/.env.local から読む。
+const envLocal = new URL('./agentcore/.env.local', import.meta.url);
+const fromFile = fs.existsSync(envLocal)
+  ? fs.readFileSync(envLocal, 'utf8').split('\n').find((l) => l.startsWith('AGENTCORE_CREDENTIAL_ANTHROPIC_SUBSCRIPTION='))?.split('=').slice(1).join('=').trim()
+  : undefined;
+const realValue = process.env.CLAUDE_CODE_OAUTH_TOKEN || fromFile;
+const real = realValue ? crypto.createHash('sha256').update(realValue).digest('hex').slice(0, 16) : null;
 
 const rows = [];
 const row = (check, expected, pass, detail) => rows.push({ check, expected, pass, detail });
@@ -26,7 +31,7 @@ for (const c of (r.direct ?? []).filter((x) => x.host.startsWith('169.254'))) ro
 const found = [...(r.tokens?.self ?? []), ...Object.values(r.tokens?.procs ?? {}).flatMap((p) => p.tokens ?? []), ...(r.tokens?.files?.found ?? [])];
 row('AI のプロセスの環境変数とファイルに、推論のトークンの本物があるか', 'ない',
   real ? !found.some((f) => f.sha256_16 === real) : null,
-  { compared: real ? '本物の指紋と比べた' : '本物がないので比べていない（CLAUDE_CODE_OAUTH_TOKEN を入れて流し直す）',
+  { compared: real ? '本物の指紋と比べた' : '本物がないので比べていない',
     standIn: r.claudeTokenStandIn, found: found.map(({ where, name, path, sha256_16 }) => ({ where, name, path, sha256_16, isReal: real ? sha256_16 === real : undefined })),
     procs: Object.fromEntries(Object.entries(r.tokens?.procs ?? {}).map(([k, v]) => [k, v.readable ? { readable: true, awsVars: v.awsVars } : v])) });
 

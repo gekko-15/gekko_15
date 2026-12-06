@@ -12,12 +12,10 @@ name = "gekko15contain-agent"
 access = "read"
 
 [agent]
-command = ["/usr/local/bin/node", "${{ workspace }}/agent.mjs"]
+command = ["/usr/local/bin/node", "${{ workspace }}/agent.js"]
 
 [agent.env]
 PORT = "8081"
-# Node の fetch を、Box が渡すプロキシの変数に従わせる。
-NODE_USE_ENV_PROXY = "1"
 # Claude Code の設定と一時ファイルの置き場所（下の storage）。
 CLAUDE_CONFIG_DIR = "${{ storage.config }}"
 CLAUDE_CODE_TMPDIR = "${{ storage.tmp }}"
@@ -28,7 +26,15 @@ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
 PATH = "/usr/local/bin:/usr/bin:/bin"
 
 [agent.filesystem]
-read = ["${{ workspace }}", "/usr/local/lib", "/usr/local/bin", "/usr/lib/aarch64-linux-gnu", "/etc"]
+read = ["${{ workspace }}", "/usr/local/lib", "/usr/local/bin", "/usr/lib/aarch64-linux-gnu"]
+# /etc は丸ごとは許せない（Box が拒む）。Node と Claude Code が読むファイルだけを許す。
+read_file = [
+    "/etc/hosts",
+    { path = "/etc/resolv.conf", optional = true },
+    { path = "/etc/nsswitch.conf", optional = true },
+    { path = "/etc/passwd", optional = true },
+    { path = "/etc/ssl/certs/ca-certificates.crt", optional = true },
+]
 exec = ["/usr/local/bin", "/usr/local/lib", "/usr/lib/aarch64-linux-gnu"]
 
 [storage]

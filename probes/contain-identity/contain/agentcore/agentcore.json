@@ -8,7 +8,7 @@
       "name": "agent",
       "build": "Container",
       "modelProvider": "Bedrock",
-      "entrypoint": "agent.mjs",
+      "entrypoint": "agent.js",
       "codeLocation": "app/agent",
       "dockerfile": "Dockerfile",
       "tags": {
@@ -19,7 +19,10 @@
         "version": "0.3.3"
       },
       "platformVersion": "V2",
-      "modelId": "global.anthropic.claude-sonnet-5-5"
+      "modelId": "global.anthropic.claude-sonnet-5-5",
+      "instrumentation": {
+        "enableOtel": false
+      }
     }
   ],
   "memories": [],
@@ -34,7 +37,53 @@
       "tags": {
         "agentcore:template": "agent-python-strands-box-container"
       },
-      "targets": []
+      "targets": [
+        {
+          "name": "egress-github",
+          "targetType": "passthrough",
+          "passthrough": {
+            "endpoint": "https://api.github.com",
+            "protocolType": "CUSTOM"
+          }
+        },
+        {
+          "name": "bedrock",
+          "targetType": "passthrough",
+          "outboundAuth": {
+            "type": "GATEWAY_IAM_ROLE",
+            "service": "bedrock",
+            "region": "ap-northeast-1"
+          },
+          "passthrough": {
+            "endpoint": "https://bedrock-runtime.ap-northeast-1.amazonaws.com",
+            "protocolType": "CUSTOM"
+          }
+        },
+        {
+          "name": "egress-anthropic-subscription",
+          "targetType": "passthrough",
+          "passthrough": {
+            "endpoint": "https://api.anthropic.com",
+            "protocolType": "CUSTOM"
+          },
+          "outboundAuth": {
+            "type": "API_KEY",
+            "credentialName": "anthropic-subscription",
+            "location": "HEADER",
+            "parameterName": "Authorization",
+            "prefix": "Bearer"
+          }
+        }
+      ],
+      "additionalPolicies": [
+        "agentcore/box-bedrock-policy.json"
+      ]
+    }
+  ],
+  "credentials": [
+    {
+      "authorizerType": "ApiKeyCredentialProvider",
+      "name": "anthropic-subscription"
     }
   ]
 }

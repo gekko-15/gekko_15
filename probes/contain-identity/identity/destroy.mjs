@@ -19,7 +19,9 @@ const tryDo = async (label, fn) => {
   catch (e) { if (gone(e)) console.log(`- ${label}: もうない`); else throw e; }
 };
 
-if (state.runtimeId) {
+// 消えた Runtime に DeleteAgentRuntime を送ると、NotFound ではなく AccessDenied が返る。一覧にあるときだけ消す。
+const listed = async () => (await ctl.send(new ListAgentRuntimesCommand({}))).agentRuntimes.some((r) => r.agentRuntimeId === state.runtimeId);
+if (state.runtimeId && await listed()) {
   await tryDo(`Runtime ${state.runtimeId}`, () => ctl.send(new DeleteAgentRuntimeCommand({ agentRuntimeId: state.runtimeId })));
   for (;;) {
     try { await ctl.send(new GetAgentRuntimeCommand({ agentRuntimeId: state.runtimeId })); await sleep(5000); }
@@ -46,7 +48,9 @@ if (state.providerArn) {
 // 残っていないことを示す
 const runtimes = (await ctl.send(new ListAgentRuntimesCommand({}))).agentRuntimes.filter((r) => r.agentRuntimeName === state.runtimeName);
 const providers = (await iam.send(new ListWorkloadIdentityProvidersCommand({}))).WorkloadIdentityProviders?.filter((p) => p.ProviderName === state.provider) ?? [];
-const templates = (await iam.send(new ListWorkloadIdentityTemplatesCommand({}))).WorkloadIdentityTemplates?.filter((t) => t.Name === state.template) ?? [];
+// テンプレートの一覧は、プロバイダーの ARN を要る。プロバイダーが消えていれば、その下のテンプレートもない。
+let templates = [];
+if (providers.length > 0) templates = (await iam.send(new ListWorkloadIdentityTemplatesCommand({ WorkloadIdentityProviderArn: state.providerArn }))).WorkloadIdentityTemplates?.filter((t) => t.Name === state.template) ?? [];
 let role = 'なし', code = 'なし';
 try { await iam.send(new GetRoleCommand({ RoleName: state.role })); role = 'ある'; } catch (e) { if (!gone(e)) throw e; }
 try { await s3.send(new HeadObjectCommand({ Bucket: state.bucket, Key: state.codeKey })); code = 'ある'; } catch (e) { if (!gone(e)) throw e; }
