@@ -208,3 +208,17 @@
 - 2026-12-06: 設定のタブを外し、中身を構成のタブに移した。設定の画面に残っていたものは、つないだリポジトリ、gekko 側の設定、ユーザーと役で、どれも「gekko がこのリポジトリをどう動かすか」に入るためである。持ち主の判断による。構成のタブの一覧は、リポジトリ、AI が読むもの、パイプラインが読むもの、人と権限の 4 つに分けた。gekko 側の設定（デプロイ先、権限、突き合わせ、打ち切りの上限）は、持ち主が決め、AI もリポジトリも触れないので、パイプラインが読むものに並べた。
 - 2026-12-06: gekko 側の設定とエージェントは、gekko 自身の IaC に置き、持ち主のデプロイで変えることにした（決まり F）。gekko 側の設定は、デプロイ先、権限、突き合わせ、打ち切りの上限である。ユーザーと役は IdP で管理する。持ち主から変え方を問われ、決まっていなかったため。どれも AI に触らせないもので、画面から変えられるようにすると、変更の権限と記録の仕組みが別に要る。デプロイで変えれば記録が残り、使わない間の費用もかからない。持ち主の了承による。構成の画面は読むだけにした。
 - 2026-12-06: 構成と決まりの表を、業務の画面と分けて、上のナビの「参照」のグループに並べた。どちらも業務の操作を持たない、と持ち主から指摘があったためである。区切り線、小さめの文字、点線の下線でナビを分け、画面の見出しに「参照」の札を付けた。
+- 2026-12-06: モックを段階 2 の完了とした。4 種類のチケットを画面の上で最後まで通せ、PRFAQ の未決は決まりに書き戻したか、設計書の未決と PRFAQ の「何が、まだ分からないのか」に残っている。gekko.yml の変更を採用とマージで目立たせる表示は作っておらず、要件に回す。持ち主の了承による。
+- 2026-12-06: 段階 2.5 の進め方を決めた。サンプルアプリは TypeScript の小さな API（Lambda と HTTP API、DynamoDB のテーブル 1 つ）。持ち主の回答による。テストの依存サービスは DynamoDB Local を使わず、テスト用の本物のテーブルに対して走らせる。持ち主から、クラウドでテストするのに DynamoDB Local は要るのかと問われ、要らないと判断した。本物のほうが挙動が正確で、オンデマンドの課金なので使わない間の費用はほぼかからない。Docker が要らないので、CodeBuild の Lambda コンピューティングも使える。コンテナーの依存サービスが要るアプリ（Postgres など）は、確かめずに未決として残す。
+- 2026-12-06: 段階 2.5 の手順 1（机上の確認）。公式のドキュメントと料金を、この日に読んだ。
+  - CodeBuild の Lambda コンピューティングは東京で使える。Docker、root の権限が要る道具、キャッシュ、15 分を超えるビルド、VPC は使えない。課金は秒単位の切り上げ。出典: https://docs.aws.amazon.com/codebuild/latest/userguide/lambda.html 、https://aws.amazon.com/codebuild/pricing/
+  - EC2 コンピューティングの課金は分単位の切り上げ。無料枠は、general1.small で月 100 分、Lambda の 1GB で月 6,000 秒（12 か月で切れない）。出典: https://aws.amazon.com/codebuild/pricing/
+  - 東京の単価は、AWS Price List API の CodeBuild（ap-northeast-1、公開日 2026-09-11）で確かめた。general1.small は 1 分 0.005 ドル。Lambda の arm 1GB は 1 秒 0.00001 ドル、x86 1GB は 1 秒 0.00002 ドル。EC2 は 2 分かかると 1 回 0.01 ドルになり、費用の基準の境目に当たる。
+  - StartBuild は、buildspec の上書き、`NO_SOURCE`、コンピューティングの種類と環境の種類の上書き、環境変数の上書きを受け付ける。1 つのプロジェクトで Lambda と EC2 を切り替えられる見込み。出典: https://docs.aws.amazon.com/codebuild/latest/APIReference/API_StartBuild.html
+  - AgentCore Runtime の外への通信を絞る方法は 3 つ見つかった。
+    - VPC のモード: インターネットへは NAT ゲートウェイが要り、絞るのはセキュリティグループ（IP とポート）だけで、ドメインでは絞れない。出典: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-vpc.html
+    - NAT と Network Firewall でドメインを絞る: 時間課金がかかる。us-east-1 で、NAT は 1 時間 0.045 ドル、Firewall のエンドポイントは 1 時間 0.395 ドル。出典: https://aws.amazon.com/vpc/pricing/ 、https://aws.amazon.com/network-firewall/pricing/
+    - Strands Box（プレビュー）: Runtime のセッションの中のサンドボックスで、プロファイルに書いたホスト以外への通信を拒む。既定の `contained` のモードでは、Box のプロファイルと Runtime ごとの Box ゲートウェイを足すだけで、VPC を作るとは書かれていない。`private-vpc` のモードはインターフェースエンドポイントなどを作り、例として月におよそ 88 ドルかかると書かれている。Box ゲートウェイの単価、`contained` で回避されうるか、Strands 以外（Claude Agent SDK、Claude Code）で動くかは、ドキュメントで分からなかった。出典: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-box.html
+  - 読めなかったもの: AgentCore の料金のページ、Strands Box の制約のページ、外への通信を絞る AWS のブログ 2 本（本文が取れなかった）。
+- 2026-12-06: AI の実行環境の外への通信の絞り方を決めた。Strands Box の `contained` のモードを本命として試し、成り立たないと確かめたら、デモの間は絞らない。そのときも PRFAQ の約束は変えず、PoC の間の制約として明記し、本番へ移すときに解消する課題とする。VPC と NAT と Network Firewall で絞る案は、月額の固定費がかかり、使わない間の費用の制約に反するので採らない。持ち主の判断による。試しは計画の段階 2.7 とし、IdP が実行環境の資格情報でエージェントを確かめられるか（設計書の未決）も同じ段階で確かめる。
+- 2026-12-06: 計画に、段階 2.5 の試し方と数値の合格の基準（5 節）と、段階 2.7（6 節）を足した。どちらも試す前のこの時点で決めた。
