@@ -1,0 +1,197 @@
+{
+  "kind": "grid",
+  "title": "gekko の部品と、外との境目（構成図）",
+  "desc": "人は画面から署名し、署名を確かめるサービスが記録して流れを再開する。流れが AI のエージェントとパイプラインを起こす。エージェントは Box の中で動き、外へは推論と MCP サーバーにしか出られない。テストとデプロイは AI の外の CodeBuild が行う。",
+  "nodes": [
+    {
+      "id": "people",
+      "row": 0,
+      "col": 0,
+      "shape": "actor",
+      "lines": [
+        "開発者、承認者",
+        "passkey で署名する"
+      ]
+    },
+    {
+      "id": "app",
+      "row": 0,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "画面とアプリの API",
+        "進みを取りに行く"
+      ]
+    },
+    {
+      "id": "sig",
+      "row": 1,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "署名を確かめるサービス",
+        "承認を記録する"
+      ]
+    },
+    {
+      "id": "rec",
+      "row": 1,
+      "col": 2,
+      "shape": "store",
+      "lines": [
+        "記録",
+        "DynamoDB、S3 Object Lock"
+      ]
+    },
+    {
+      "id": "sfn",
+      "row": 2,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "流れ",
+        "Step Functions"
+      ]
+    },
+    {
+      "id": "idp",
+      "row": 4,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "IdP",
+        "トークンを発行する"
+      ]
+    },
+    {
+      "id": "agent",
+      "row": 3,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "エージェント",
+        "Runtime と Box"
+      ]
+    },
+    {
+      "id": "mcp",
+      "row": 3,
+      "col": 2,
+      "cls": "k1",
+      "lines": [
+        "MCP サーバー",
+        "ツールを実行する"
+      ]
+    },
+    {
+      "id": "llm",
+      "row": 3,
+      "col": 0,
+      "lines": [
+        "推論",
+        "claude.ai"
+      ]
+    },
+    {
+      "id": "cb",
+      "row": 4,
+      "col": 2,
+      "cls": "k1",
+      "lines": [
+        "CodeBuild",
+        "テスト、マージ、デプロイ"
+      ]
+    },
+    {
+      "id": "gh",
+      "row": 5,
+      "col": 2,
+      "lines": [
+        "対象のリポジトリ",
+        "GitHub"
+      ]
+    },
+    {
+      "id": "target",
+      "row": 4,
+      "col": 3,
+      "lines": [
+        "対象のアプリ",
+        "AWS"
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "label": "gekko（持ち主のデプロイでだけ変わる）",
+      "nodes": [
+        "app",
+        "sig",
+        "rec",
+        "sfn",
+        "idp",
+        "agent",
+        "mcp",
+        "cb"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "people",
+      "to": "app",
+      "label": "操作と署名"
+    },
+    {
+      "from": "app",
+      "to": "sig",
+      "label": "署名を渡す"
+    },
+    {
+      "from": "sig",
+      "to": "rec",
+      "label": "記録する"
+    },
+    {
+      "from": "sig",
+      "to": "sfn",
+      "label": "再開する"
+    },
+    {
+      "from": "sfn",
+      "to": "agent",
+      "label": "作業を起こす"
+    },
+    {
+      "from": "agent",
+      "to": "idp",
+      "label": "トークンを得る"
+    },
+    {
+      "from": "agent",
+      "to": "mcp",
+      "label": "ツールを呼ぶ"
+    },
+    {
+      "from": "agent",
+      "to": "llm",
+      "label": "推論する"
+    },
+    {
+      "from": "mcp",
+      "to": "cb",
+      "label": "テストを頼む"
+    },
+    {
+      "from": "cb",
+      "to": "gh",
+      "label": "clone、マージ"
+    },
+    {
+      "from": "cb",
+      "to": "target",
+      "label": "デプロイする"
+    }
+  ],
+  "note": "矢印は要求の向き。枠の中が gekko で、対象のリポジトリと対象のアプリは別に持つ。エージェントから外へ出る矢印は、推論と MCP サーバーの 2 本だけ。"
+}

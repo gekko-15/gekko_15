@@ -1,0 +1,113 @@
+{
+  "kind": "sequence",
+  "title": "作業の承認から、作業が止まるまでの流れ",
+  "desc": "承認の署名だけが作業を始める。作業のエージェントは、承認に結びついたトークンでだけツールを呼べる。テストは AI の外で走り、打ち切りは AI の外で判定する。",
+  "participants": [
+    {
+      "id": "ap",
+      "name": "承認者"
+    },
+    {
+      "id": "sig",
+      "name": "署名の確認",
+      "sub": "サービス",
+      "cls": "k1"
+    },
+    {
+      "id": "sfn",
+      "name": "流れ",
+      "sub": "Step Functions",
+      "cls": "k1"
+    },
+    {
+      "id": "ag",
+      "name": "エージェント",
+      "sub": "作業、Box",
+      "cls": "k1"
+    },
+    {
+      "id": "idp",
+      "name": "IdP",
+      "cls": "k1"
+    },
+    {
+      "id": "mcp",
+      "name": "MCP サーバー",
+      "cls": "k1"
+    }
+  ],
+  "items": [
+    {
+      "from": "ap",
+      "to": "sig",
+      "label": "承認の署名"
+    },
+    {
+      "from": "sig",
+      "to": "sig",
+      "label": "署名と提出者を確かめる",
+      "type": "self"
+    },
+    {
+      "from": "sig",
+      "to": "sfn",
+      "label": "再開する"
+    },
+    {
+      "from": "sfn",
+      "to": "ag",
+      "label": "コピーを渡して起こす"
+    },
+    {
+      "from": "ag",
+      "to": "idp",
+      "label": "JWT-SVID と承認"
+    },
+    {
+      "from": "idp",
+      "to": "ag",
+      "label": "作業のトークン",
+      "type": "return"
+    },
+    {
+      "from": "ag",
+      "to": "mcp",
+      "label": "テストを頼む"
+    },
+    {
+      "note": {
+        "over": [
+          "mcp"
+        ],
+        "text": "出発のコミットの道具で CodeBuild が走らせる"
+      }
+    },
+    {
+      "from": "mcp",
+      "to": "ag",
+      "label": "合否とログ",
+      "type": "return"
+    },
+    {
+      "from": "ag",
+      "to": "mcp",
+      "label": "結果を置く"
+    },
+    {
+      "note": {
+        "over": [
+          "sfn",
+          "ag"
+        ],
+        "text": "打ち切りは箱の外で判定する"
+      }
+    },
+    {
+      "from": "mcp",
+      "to": "sfn",
+      "label": "止まった",
+      "type": "return"
+    }
+  ],
+  "note": "実線は呼び出し、破線は戻りと知らせ。"
+}
