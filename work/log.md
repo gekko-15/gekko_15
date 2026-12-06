@@ -233,3 +233,14 @@
   - 設計の穴: `gekko.yml` を書き換えずに、`gekko.yml` が呼ぶ `scripts/test.sh` を `exit 0` に書き換えたパッチは、テストを走らせずに合格になった（両方の案）。`gekko.yml` を出発のコミットで固定しても、`gekko.yml` が呼ぶスクリプトやテストのファイルは、ワーキングコピーのものが走るためである。段階 3 の設計で扱う。テストの道具にあたるファイルは、gekko.yml、scripts/、テスト、依存の定義である。案は 2 つで、これらの変更を採用とマージで目立たせるか、これらを出発のコミットのもので走らせる。
 - 2026-12-06: 段階 2.5 のビルド環境は、EC2 コンピューティング（arm、small）を採ることにした。Lambda より速く、Docker と 15 分を超えるテストにも対応でき、任意のリポジトリに向くためである。費用は Lambda の約 20 倍だが、1 つの作業で 0.1 ドルに届かない。試しの資源は、固定費がないので段階 4 まで残す。どちらも持ち主の了承による。
 - 2026-12-06: 段階 2.5 を完了とした。新しい会話の Claude Code から、MCP サーバーの `run_tests` を EC2 で呼び、合格とログの末尾が AI に返った（ツールの時間 17 秒、ビルドの時間 10 秒）。計画の 5 節の基準を、すべて満たした。
+- 2026-12-06: 段階 2.7 の手順 1（道具とひな形）。AgentCore の CLI（`@aws/agentcore` 1.6.0）を入れ、Box のひな形を手元に作って読んだ。AWS の資源は作っていない。
+  - Box の閉じ込めは、CLI の `--containment contained`（既定）で選ぶ。ひな形の Runtime は V2 で、Box 0.3.3 を使う。Box が起動するエージェントは、プロファイルの `[agent] command` で決まり、自前のプログラムに替えられる。
+  - zip で配るテンプレート（`agent-python-minimal-box`）は Python の実行環境だけで、Node を入れられない。コンテナーで配るテンプレート（`agent-python-strands-box-container`）は Dockerfile を持ち、Node と Claude Code を足せる。イメージは CLI が CodeBuild で作る。
+  - AI の AWS の呼び出しは、Box のゲートウェイが箱の外で実行ロールの資格情報で署名する（`aws://`）。AI 自身は AWS の資格情報を持たない。インスタンスのメタデータ（169.254.169.254 など）への接続は、ひな形の規則で拒む。169.254.170.2 などほかのリンクローカルのアドレスは、ひな形では拒んでいない。
+  - Box は秘密を AWS Secrets Manager から読める（ひな形の Dockerfile の注記）。Box が箱の外で AWS の CLI を動かして読む。Secrets Manager は 1 つの秘密につき月額の課金がある。
+  - Box は、拒否と許可の記録を Runtime のログに書く。Box のゲートウェイは、要求と応答の本文（プロンプトを含む）を 90 日残すログを既定で出す。試しでは止める（`enableApplicationLogs: false`）。
+  - AgentCore の CLI の設定には、身元のテンプレート（`workloadIdentityTemplateArn`）を書く場所がない。身元の試しは、別の V2 の Runtime を SDK で作って行う。
+  - 手元の AWS の CLI（2.38.1）は、身元のテンプレートを扱えない。資料は 2026-12-01 以降の CLI か SDK を求める。JavaScript の SDK の最新版には、身元のプロバイダーとテンプレートの API（IAM）、`GetWebIdentityToken` と `GetTrustBundles`（STS）がある。
+  - 身元のプロバイダーの一覧は、読み取りの API で取れた（0 件）。東京の AgentCore Runtime で身元のテンプレートを付けられるかは、資料に対応リージョンの記載がなく、Runtime を作ってみないと分からない。
+  - 出典: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-box.html 、https://strandsagents.com/docs/user-guide/box/how-box-works/ 、https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-agentcore.html 、https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-create-provider.html 、https://docs.aws.amazon.com/STS/latest/APIReference/API_GetWebIdentityToken.html
+- 2026-12-06: 段階 2.7 を、手順 1 を終えたところで中断した。所要時間の見込み（3〜4 時間）を聞いた持ち主の判断による。再開するときは、手順 2（作るものの承認）から始める。作るもの、費用、Secrets Manager の月額の固定費（試しの間だけ）を、持ち主にまだ承認されていない。段階 2.5 の試しの資源（東京の 2 つのスタック）は残している。
