@@ -16,11 +16,14 @@ import { getObjectText, listMessages, putMessage, getSeries, getTicket, listBuil
 import { assertNoInferenceToken } from '../lib/secret-guard.ts';
 import { publicGet } from '../lib/github.ts';
 import { registrationOptions, verifyRegistration } from '../lib/passkey.ts';
+import { enrollmentRefusal, registrationRefusal, unusablePassword } from '../lib/login-passkey.ts';
+import { AdminSetUserPasswordCommand, CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
 import { nowIso, type MergeTicket, type ReleaseTicket, type Ticket, type WorkPlan, type WorkTicket } from '../lib/model.ts';
 import { bodyOf, HttpError, json, userOf, type HttpEvent, type HttpResult } from '../lib/http.ts';
 
 const REPO = process.env.REPO!;
 const lambda = new LambdaClient({});
+const cognito = new CognitoIdentityProviderClient({});
 const mainHead = async (): Promise<string> => (await publicGet(`/repos/${REPO}/commits/main`)).sha;
 
 function need(groups: string[], any: string[]) {
@@ -83,12 +86,18 @@ async function create(user: string, groups: string[], b: any): Promise<Ticket> {
 }
 
 async function route(event: HttpEvent): Promise<HttpResult> {
-  const { user, groups } = userOf(event);
+  const { user, groups, viaPasskey } = userOf(event);
   const method = event.requestContext.http.method;
   const path = event.rawPath.replace(/^\/api/, '');
   const rp = { name: 'gekko15', id: process.env.RP_ID!, origin: process.env.APP_ORIGIN! };
+  // passkey を確かめていないトークン（パスワードでのログイン）は、初めの passkey の登録にしか使えない（R-94）。
+  // API Gateway の経路でも分けているが、設定を誤っても、ここで止める
+  if (!viaPasskey) {
+    const refusal = enrollmentRefusal(method, path, (await listPasskeys(user)).length);
+    if (refusal) throw new HttpError(403, refusal);
+  }
 
-  if (method === 'GET' && path === '/me') return json(200, { user, groups, passkeys: await listPasskeys(user) });
+  if (method === 'GET' && path === '/me') return json(200, { user, groups, viaPasskey, passkeys: await listPasskeys(user) });
   if (method === 'GET' && path === '/tickets') return json(200, { tickets: await listTickets(), at: nowIso() });
   if (method === 'POST' && path === '/tickets') {
     const b = bodyOf(event);
@@ -140,6 +149,11 @@ async function route(event: HttpEvent): Promise<HttpResult> {
     await lambda.send(new InvokeCommand({ FunctionName: process.env.CONVERSE_FUNCTION!, InvocationType: 'Event', Payload: new TextEncoder().encode(JSON.stringify({ message: m, humanToken })) }));
     return json(202, m);
   }
+  if (method === 'POST' && (path === '/passkeys/options' || path === '/passkeys')) {
+    // passkey は 1 人 1 つ（passkey でログインしていても、足させない）
+    const refusal = registrationRefusal((await listPasskeys(user)).length);
+    if (refusal) throw new HttpError(403, refusal);
+  }
   if (method === 'POST' && path === '/passkeys/options') {
     const opts = await registrationOptions(rp, user, (await listPasskeys(user)).map((p) => p.credentialId));
     await putChallenge(user, opts.challenge);
@@ -148,13 +162,25 @@ async function route(event: HttpEvent): Promise<HttpResult> {
   if (method === 'POST' && path === '/passkeys') {
     const challenge = await takeChallenge(user);
     if (!challenge) throw new HttpError(400, '登録の challenge がないか、期限が切れた');
+    let credentialId: string;
     try {
-      const { credentialId, jwk } = await verifyRegistration(bodyOf(event), { challenge, origin: rp.origin, rpId: rp.id });
-      await putPasskey(user, credentialId, jwk);
-      return json(201, { credentialId });
+      const v = await verifyRegistration(bodyOf(event), { challenge, origin: rp.origin, rpId: rp.id });
+      credentialId = v.credentialId;
+      await putPasskey(user, credentialId, v.jwk);
     } catch (e) {
       throw new HttpError(400, (e as Error).message);
     }
+    // パスワードで入って初めの passkey を登録したら、パスワードを誰も知らない値に変える（R-95）。
+    // 管理者が渡した仮のパスワードは、ここで使えなくなる。認証の前のトリガーと合わせて、二重に止める
+    if (!viaPasskey) {
+      try {
+        await cognito.send(new AdminSetUserPasswordCommand({ UserPoolId: process.env.USER_POOL_ID!, Username: user, Password: unusablePassword(), Permanent: true }));
+      } catch (e) {
+        console.log(JSON.stringify({ msg: 'password not cleared', user, name: (e as Error).name }));
+        throw new HttpError(500, 'passkey は登録したが、仮のパスワードを無効にできなかった。管理者に知らせる');
+      }
+    }
+    return json(201, { credentialId });
   }
   return json(404, { error: 'not found' });
 }

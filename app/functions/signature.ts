@@ -40,7 +40,8 @@ async function loadFor(event: HttpEvent, kind: SignatureKind) {
   const t = await getTicket(id);
   if (!t) throw new HttpError(404, `チケット ${id} がない`);
   if (t.type === 'change') throw new HttpError(400, '変更チケットには署名しない');
-  const { user, groups } = userOf(event);
+  const { user, groups, viaPasskey } = userOf(event);
+  if (!viaPasskey) throw new HttpError(403, 'passkey でログインしてから署名する');
   if (!mayRoleSign(t.type, kind, groups)) throw new HttpError(403, `${kind} の署名をする役がない`);
   const items = checklistFor(t.type, kind)!;
   const expect = expectedState(t, kind);

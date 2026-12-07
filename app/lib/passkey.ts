@@ -1,4 +1,4 @@
-// 署名の passkey の登録（R-43）。ログインの passkey（Cognito）とは別に、アプリが登録して公開鍵を持つ。
+// passkey の登録（R-43）。アプリが登録して公開鍵を持ち、署名とログイン（lib/login-passkey.ts）の両方で確かめる。
 // 確かめは @simplewebauthn/server に任せ、COSE の公開鍵を、署名の検証（lib/signature.ts）が使う JWK に直す。
 import { generateRegistrationOptions, verifyRegistrationResponse, type RegistrationResponseJSON } from '@simplewebauthn/server';
 import type { JsonWebKey } from 'node:crypto';

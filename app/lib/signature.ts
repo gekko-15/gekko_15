@@ -37,7 +37,7 @@ export interface SubmissionRecord {
 export interface SignContext {
   rpId: string;
   origin: string;
-  /** 署名の passkey の公開鍵。アプリが登録したもので、ログインの passkey とは別。 */
+  /** passkey の公開鍵。アプリが登録したもので、ログインにも使う。 */
   publicKeyOf(user: string, credentialId: string): JsonWebKey | undefined;
   /** 承認のとき、同じチケットの提出の署名の記録。 */
   submission?: SubmissionRecord;

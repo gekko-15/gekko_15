@@ -1,10 +1,13 @@
-// 段階 4b-6 の確かめ（計画の 7 節）。中核のスタックをデプロイした後に流す。パスワードは要らない。
+// 画面の確かめ（段階 4b-6、計画の 7 節）。中核のスタックをデプロイした後に流す。パスワードは要らない。
 //   1. 配信の URL で、画面のファイルと config.json が取れ、config.json の値がスタックの出力と一致する
 //   2. トークンなしの会話と結果の読み出しを、アプリの API が拒む（401）
 //   3. ブラウザーが画面の origin からアプリの API を呼べる（CORS の事前の問い合わせ）
 //   4. 管理されたログインの入口が、画面の戻り先と PKCE を受け付ける
 //   5. トークンの端点が、画面の origin からのコードの交換を許す（CORS）。外れると、ログインの直後に画面が止まる
-// ログインと署名の passkey の登録は、ブラウザーで alice と bob が行う（app/README.md）。
+//   6. passkey でのログイン: ユーザープールの API が画面の origin からの呼び出しを許す（CORS）。4 つのトリガーが
+//      同じ Lambda に付く。passkey のクライアントはカスタムの認証だけを許し、登録のクライアントは許さない
+//   7. 経路ごとのオーソライザー: 登録のクライアントのトークンは、/me と passkey の登録の 3 つの経路にしか通らない（R-94）
+// passkey の登録と、passkey でのログインは、ブラウザーで alice と bob が行う（app/README.md）。
 // 使い方: node scripts/check-web.mjs
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -25,7 +28,7 @@ for (const f of ['', 'app.js', 'style.css']) {
   check(`画面の ${f || 'index.html'} が取れる`, r.status === 200, r.status);
 }
 const cfg = await (await fetch(`${origin}/config.json`, { cache: 'no-store' })).json().catch(() => ({}));
-check('config.json の値がスタックの出力と一致する', cfg.apiUrl === out.ApiUrl && cfg.clientId === out.UserPoolClientId && cfg.loginDomain === out.LoginDomain, Object.keys(cfg));
+check('config.json の値がスタックの出力と一致する', cfg.apiUrl === out.ApiUrl && cfg.clientId === out.UserPoolClientId && cfg.loginDomain === out.LoginDomain && cfg.passkeyClientId === out.PasskeyClientId && cfg.region === REGION, Object.keys(cfg));
 
 // 2. トークンなしの拒否
 for (const [method, path] of [['GET', '/api/conversation'], ['POST', '/api/conversation'], ['GET', '/api/tickets/W-1/result']]) {
@@ -51,6 +54,35 @@ check('ログインの入口が、画面の戻り先と PKCE を受け付ける'
 const tpre = await fetch(`${out.LoginDomain}/oauth2/token`, { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } });
 const tallow = tpre.headers.get('access-control-allow-origin');
 check('トークンの端点が、画面の origin からのコードの交換を許す', tallow === origin || tallow === '*', { status: tpre.status, allow: tallow });
+
+// 6. passkey でのログイン（Cognito のカスタムの認証）
+const cpre = await fetch(`https://cognito-idp.${REGION}.amazonaws.com/`, { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type,x-amz-target' } });
+const callow = cpre.headers.get('access-control-allow-origin');
+check('ユーザープールの API が、画面の origin からの呼び出しを許す', callow === origin || callow === '*', { status: cpre.status, allow: callow });
+const pool = aws('cognito-idp', 'describe-user-pool', '--user-pool-id', out.UserPoolId).UserPool;
+const lc = pool.LambdaConfig ?? {};
+const triggers = [lc.PreAuthentication, lc.DefineAuthChallenge, lc.CreateAuthChallenge, lc.VerifyAuthChallengeResponse];
+check('認証の前とカスタムの認証の 4 つのトリガーが、同じ Lambda に付いている', triggers.every((a) => a && a === triggers[0]) && /LoginPasskey/.test(triggers[0]), triggers.map((a) => a?.split(':').pop()));
+const factors = pool.Policies?.SignInPolicy?.AllowedFirstAuthFactors ?? [];
+check('管理されたログインはパスワードだけ（passkey はアプリが持つ 1 つ）', factors.length === 1 && factors[0] === 'PASSWORD', factors);
+const clientOf = (id) => aws('cognito-idp', 'describe-user-pool-client', '--user-pool-id', out.UserPoolId, '--client-id', id).UserPoolClient;
+const pk = clientOf(out.PasskeyClientId);
+const pkFlows = [...(pk.ExplicitAuthFlows ?? [])].sort();
+check('passkey のクライアントは、カスタムの認証と更新だけを許し、OAuth を持たない',
+  JSON.stringify(pkFlows) === JSON.stringify(['ALLOW_CUSTOM_AUTH', 'ALLOW_REFRESH_TOKEN_AUTH']) && !(pk.AllowedOAuthFlows ?? []).length, { flows: pkFlows, oauth: pk.AllowedOAuthFlows });
+const enrollFlows = clientOf(out.UserPoolClientId).ExplicitAuthFlows ?? [];
+check('登録のクライアントは、カスタムの認証を許さない', !enrollFlows.includes('ALLOW_CUSTOM_AUTH'), enrollFlows);
+
+// 7. 経路ごとのオーソライザー
+const apiId = new URL(out.ApiUrl).hostname.split('.')[0];
+const authz = Object.fromEntries(aws('apigatewayv2', 'get-authorizers', '--api-id', apiId).Items.map((a) => [a.AuthorizerId, a.JwtConfiguration?.Audience ?? []]));
+const ENROLL_ROUTES = ['GET /api/me', 'POST /api/passkeys/options', 'POST /api/passkeys'];
+const wrong = aws('apigatewayv2', 'get-routes', '--api-id', apiId).Items.filter((r) => r.RouteKey.includes(' /api/')).filter((r) => {
+  const aud = authz[r.AuthorizerId] ?? [];
+  const expected = ENROLL_ROUTES.includes(r.RouteKey) ? [out.UserPoolClientId, out.PasskeyClientId] : [out.PasskeyClientId];
+  return aud.length !== expected.length || !expected.every((c) => aud.includes(c));
+}).map((r) => r.RouteKey);
+check('登録のクライアントのトークンは /me と passkey の登録にだけ通り、ほかの /api の経路は passkey のトークンだけを受ける', wrong.length === 0, wrong);
 
 console.log(failed ? `\n不合格 ${failed} 件` : '\nすべて合格');
 process.exit(failed ? 1 : 0);

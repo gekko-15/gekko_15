@@ -35,7 +35,8 @@ const src: AuditSource = {
   listTickets,
   listSignatures,
   getSeries,
-  getPasskey,
+  // 過去の署名は、後で失効した passkey のものでも、記録の公開鍵で確かめ直す
+  getPasskey: (user, credentialId) => getPasskey(user, credentialId, { includeRevoked: true }),
   getRecord: async (key) => {
     try {
       return await getObjectText('RECORD_BUCKET', key);

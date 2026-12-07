@@ -21,6 +21,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Asset } from 'aws-cdk-lib/aws-s3-assets';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import * as ssm from 'aws-cdk-lib/aws-ssm';
 import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import { Provider } from 'aws-cdk-lib/custom-resources';
 
@@ -43,6 +44,7 @@ export const PARAMS = {
   agents: '/gekko15/idp/agents',
   workRuntime: '/gekko15/agents/work/runtime-arn',
   conversationRuntime: '/gekko15/agents/conversation/runtime-arn',
+  loginClients: '/gekko15/login/clients',
 };
 export const MCP_AUDIENCE = 'gekko15-mcp';
 export const FLOW_NAMES = { work: 'gekko15-work', adopt: 'gekko15-adopt', merge: 'gekko15-merge', release: 'gekko15-release' };
@@ -100,13 +102,16 @@ export class CoreStack extends Stack {
     });
     const appOrigin = `https://${cdn.distributionDomainName}`;
 
-    // --- 人のログイン（Essentials。passkey とパスワード。月額の固定料金なし。事実 6-6） ---
+    // --- 人のログイン（Essentials。月額の固定料金なし。事実 6-6） ---
+    // アプリのクライアントを 2 つに分ける（R-94、R-95）。トークンには認証の方法の項目がないので、client_id で見分ける。
+    //   Web（登録のクライアント）: 管理されたログインとパスワード。トークンは、初めの passkey の登録にしか使えない。
+    //     passkey を持つ人のログインは、認証の前のトリガーが拒む
+    //   Passkey: カスタムの認証だけ。トリガー（下の LoginPasskey）が、アプリが登録した passkey を確かめた後にしかトークンを出さない
     const pool = new cognito.UserPool(this, 'Users', {
       featurePlan: cognito.FeaturePlan.ESSENTIALS,
       selfSignUpEnabled: false,
       signInAliases: { username: true },
-      signInPolicy: { allowedFirstAuthFactors: { password: true, passkey: true } },
-      passkeyUserVerification: cognito.PasskeyUserVerification.REQUIRED,
+      signInPolicy: { allowedFirstAuthFactors: { password: true } },
       accountRecovery: cognito.AccountRecovery.NONE,
       removalPolicy: RemovalPolicy.DESTROY,
     });
@@ -121,6 +126,20 @@ export class CoreStack extends Stack {
       oAuth: { flows: { authorizationCodeGrant: true }, scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.PROFILE], callbackUrls: [`${appOrigin}/`], logoutUrls: [`${appOrigin}/`] },
       accessTokenValidity: Duration.hours(1),
       idTokenValidity: Duration.hours(1),
+    });
+    const passkeyClient = pool.addClient('Passkey', {
+      generateSecret: false,
+      authFlows: { custom: true },
+      disableOAuth: true,
+      preventUserExistenceErrors: true,
+      accessTokenValidity: Duration.hours(1),
+      idTokenValidity: Duration.hours(1),
+      refreshTokenValidity: Duration.hours(1),
+    });
+    // トリガーは、クライアントの ID をこのパラメーターから読む。環境変数に入れると、プール、トリガー、クライアントの依存が循環する
+    new ssm.StringParameter(this, 'LoginClients', {
+      parameterName: PARAMS.loginClients,
+      stringValue: Stack.of(this).toJsonString({ passkey: passkeyClient.userPoolClientId, enroll: client.userPoolClientId }),
     });
     new cognito.CfnManagedLoginBranding(this, 'LoginBranding', { userPoolId: pool.userPoolId, clientId: client.userPoolClientId, useCognitoProvidedValues: true });
     const cognitoIssuer = `https://cognito-idp.${region}.amazonaws.com/${pool.userPoolId}`;
@@ -149,7 +168,7 @@ export class CoreStack extends Stack {
 
     const idpFn = fn('Idp', 'functions/idp.ts', 'handler', {
       IDP_KEY_PARAM: PARAMS.idpKey, AGENTS_PARAM: PARAMS.agents, IDP_ISSUER: idpIssuer, MCP_AUDIENCE,
-      COGNITO_ISSUER: cognitoIssuer, COGNITO_CLIENT_ID: client.userPoolClientId,
+      COGNITO_ISSUER: cognitoIssuer, COGNITO_CLIENT_ID: passkeyClient.userPoolClientId,
     });
     table.grantReadData(idpFn);
     idpFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter'], resources: [this.param(PARAMS.idpKey), this.param(PARAMS.agents)] }));
@@ -241,7 +260,7 @@ export class CoreStack extends Stack {
     }
 
     // --- 署名を確かめるサービスと、アプリの API ---
-    const sigFn = fn('Signature', 'functions/signature.ts', 'handler', { ...pipelineEnv, WAIT_TABLE_NAME: waits.tableName, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin });
+    const sigFn = fn('Signature', 'functions/signature.ts', 'handler', { ...pipelineEnv, WAIT_TABLE_NAME: waits.tableName, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, PASSKEY_CLIENT_ID: passkeyClient.userPoolClientId });
     table.grantReadWriteData(sigFn);
     waits.grantReadWriteData(sigFn);
     records.grantPut(sigFn);
@@ -253,7 +272,17 @@ export class CoreStack extends Stack {
     // 資源の * は、Runtime のエンドポイントの ARN（runtime/<id>/runtime-endpoint/DEFAULT）も含む。サービスは両方で認可する
     converseFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [`arn:aws:bedrock-agentcore:${region}:${account}:runtime/gekko15_conversation-*`] }));
 
-    const apiFn = fn('AppApi', 'functions/api.ts', 'handler', { ...pipelineEnv, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, CONVERSE_FUNCTION: converseFn.functionName });
+    // passkey でのログインの 4 つのトリガー。テーブルの passkey の公開鍵と、クライアントの ID のパラメーターを読むだけ
+    const loginFn = fn('LoginPasskey', 'functions/login-passkey.ts', 'handler', { RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, CLIENTS_PARAM: PARAMS.loginClients }, Duration.seconds(10));
+    table.grantReadData(loginFn);
+    loginFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter'], resources: [this.param(PARAMS.loginClients)] }));
+    for (const op of [cognito.UserPoolOperation.PRE_AUTHENTICATION, cognito.UserPoolOperation.DEFINE_AUTH_CHALLENGE, cognito.UserPoolOperation.CREATE_AUTH_CHALLENGE, cognito.UserPoolOperation.VERIFY_AUTH_CHALLENGE_RESPONSE]) {
+      pool.addTrigger(op, loginFn);
+    }
+
+    const apiFn = fn('AppApi', 'functions/api.ts', 'handler', { ...pipelineEnv, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, PASSKEY_CLIENT_ID: passkeyClient.userPoolClientId, USER_POOL_ID: pool.userPoolId, CONVERSE_FUNCTION: converseFn.functionName });
+    // 初めの passkey の登録の後に、本人のパスワードを誰も知らない値に変える（R-95。functions/api.ts）
+    apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:AdminSetUserPassword'], resources: [pool.userPoolArn] }));
     table.grantReadWriteData(apiFn);
     records.grantRead(apiFn, 'diffs/*');
     records.grantRead(apiFn, 'reports/*');
@@ -273,12 +302,19 @@ export class CoreStack extends Stack {
     sigFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['states:SendTaskSuccess', 'states:SendTaskFailure'], resources: ['*'] }));
 
     // --- 経路 ---
-    const auth = new HttpJwtAuthorizer('Cognito', cognitoIssuer, { jwtAudience: [client.userPoolClientId] });
+    // 2 つのオーソライザー。登録のクライアントのトークンは、自分の情報と passkey の登録の 3 つの経路にしか通さない（R-94）。
+    // ほかの経路は、passkey のクライアントのトークンだけを受ける。アプリの API のコードでも同じ判定をする
+    const authAny = new HttpJwtAuthorizer('Cognito', cognitoIssuer, { jwtAudience: [client.userPoolClientId, passkeyClient.userPoolClientId] });
+    const auth = new HttpJwtAuthorizer('CognitoPasskey', cognitoIssuer, { jwtAudience: [passkeyClient.userPoolClientId] });
     api.addRoutes({ path: '/idp/{proxy+}', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration: new HttpLambdaIntegration('IdpInt', idpFn) });
     const sigInt = new HttpLambdaIntegration('SigInt', sigFn);
     api.addRoutes({ path: '/api/tickets/{id}/challenge', methods: [apigw.HttpMethod.POST], integration: sigInt, authorizer: auth });
     api.addRoutes({ path: '/api/tickets/{id}/sign', methods: [apigw.HttpMethod.POST], integration: sigInt, authorizer: auth });
-    api.addRoutes({ path: '/api/{proxy+}', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST, apigw.HttpMethod.PUT], integration: new HttpLambdaIntegration('ApiInt', apiFn), authorizer: auth });
+    const apiInt = new HttpLambdaIntegration('ApiInt', apiFn);
+    api.addRoutes({ path: '/api/me', methods: [apigw.HttpMethod.GET], integration: apiInt, authorizer: authAny });
+    api.addRoutes({ path: '/api/passkeys/options', methods: [apigw.HttpMethod.POST], integration: apiInt, authorizer: authAny });
+    api.addRoutes({ path: '/api/passkeys', methods: [apigw.HttpMethod.POST], integration: apiInt, authorizer: authAny });
+    api.addRoutes({ path: '/api/{proxy+}', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST, apigw.HttpMethod.PUT], integration: apiInt, authorizer: auth });
 
     // --- IdP の署名の鍵（AWS の中で作り、手元に出さない） ---
     const keygen = new NodejsFunction(this, 'Keygen', {
@@ -298,7 +334,7 @@ export class CoreStack extends Stack {
       destinationBucket: web,
       sources: [
         s3deploy.Source.asset(path.join(ROOT, 'web')),
-        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, clientId: client.userPoolClientId, loginDomain: domain.baseUrl() }),
+        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, clientId: client.userPoolClientId, passkeyClientId: passkeyClient.userPoolClientId, loginDomain: domain.baseUrl(), region }),
       ],
       distribution: cdn,
       distributionPaths: ['/*'],
@@ -315,6 +351,7 @@ export class CoreStack extends Stack {
     out('DistributionId', cdn.distributionId);
     out('UserPoolId', pool.userPoolId);
     out('UserPoolClientId', client.userPoolClientId);
+    out('PasskeyClientId', passkeyClient.userPoolClientId);
     out('LoginDomain', domain.baseUrl());
     out('ArtifactBucket', artifacts.bucketName);
     out('RecordBucket', records.bucketName);

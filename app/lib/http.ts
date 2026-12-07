@@ -43,11 +43,16 @@ export class HttpError extends Error {
   }
 }
 
-/** Cognito の JWT のオーソライザーが渡した利用者。グループは "[a b]" の形の文字列で届く。 */
-export function userOf(e: HttpEvent): { user: string; groups: string[] } {
+/**
+ * Cognito の JWT のオーソライザーが渡した利用者。グループは "[a b]" の形の文字列で届く。
+ * viaPasskey: トークンを出したのが passkey のクライアント（PASSKEY_CLIENT_ID）か。トークンには認証の方法の項目が
+ * ないので、クライアントで見分ける（lib/login-passkey.ts）。
+ */
+export function userOf(e: HttpEvent): { user: string; groups: string[]; viaPasskey: boolean } {
   const c = e.requestContext.authorizer?.jwt?.claims;
   if (!c?.username) throw new HttpError(401, 'ログインしていない');
   const raw = c['cognito:groups'] ?? '';
   const groups = raw.replace(/^\[|\]$/g, '').split(/[\s,]+/).filter(Boolean);
-  return { user: c.username, groups };
+  const passkeyClient = process.env.PASSKEY_CLIENT_ID;
+  return { user: c.username, groups, viaPasskey: !!passkeyClient && c.client_id === passkeyClient };
 }

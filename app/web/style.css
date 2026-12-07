@@ -36,6 +36,7 @@ input[type="number"] { width: 6em; }
 
 .bar { display: flex; gap: 12px; align-items: center; padding: 8px 16px; background: var(--paper); border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
 .brand { color: var(--accent); letter-spacing: .08em; }
+[hidden] { display: none !important; }
 .bar nav { display: flex; gap: 4px; }
 .bar nav button.on { background: var(--accent); color: var(--on); }
 .spacer { flex: 1; }

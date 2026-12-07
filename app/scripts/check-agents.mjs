@@ -5,15 +5,14 @@
 //      箱の中からは、許していない先（AWS の API、メタデータ、資格情報の口、ランチャー、GitHub）に届かず、MCP サーバーには届く。
 //      箱の中の推論のトークンは代用の文字列である（環境変数 CLAUDE_CODE_OAUTH_TOKEN があれば、本物の指紋と比べる）
 //   4. U8: alice のトークンで会話の Runtime を呼び、起票を空の書き込み（dry run）で求めると、
-//      MCP サーバーの記録に sub が alice、act が会話のエージェントで残る（alice のパスワードを入力する。--no-u8 で飛ばす）
-// トークンとパスワードは、画面にもファイルにも出さない。出すのは主張と指紋だけである。
+//      MCP サーバーの記録に sub が alice、act が会話のエージェントで残る（画面の alice のトークンを貼る。--no-u8 で飛ばす）
+// トークンは、画面にもファイルにも出さない。出すのは主張と指紋だけである。
 // 1 回の費用: Runtime の呼び出し 3 回（数十秒）と、推論 1 回（サブスクリプション）。
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import readline from 'node:readline';
 import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
 import { BedrockAgentCoreControlClient, GetAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore-control';
-import { CognitoIdentityProviderClient, InitiateAuthCommand } from '@aws-sdk/client-cognito-identity-provider';
+import { askToken } from './paste-token.mjs';
 
 const REGION = 'ap-northeast-1';
 const aws = (...args) => JSON.parse(execFileSync('aws', [...args, '--region', REGION, '--output', 'json'], { encoding: 'utf8', maxBuffer: 32 << 20 }) || 'null');
@@ -86,16 +85,8 @@ for (const [k, arn] of Object.entries(runtimes)) {
 
 // 4. U8
 if (!process.argv.includes('--no-u8')) {
-  const ask = (q) => new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    rl._writeToOutput = (s) => { if (s.includes(q)) process.stdout.write(s); };
-    rl.question(q, (a) => { rl.close(); process.stdout.write('\n'); resolve(a); });
-  });
-  const password = await ask('alice のパスワード: ');
-  const auth = await new CognitoIdentityProviderClient({ region: REGION }).send(new InitiateAuthCommand({
-    ClientId: core.UserPoolClientId, AuthFlow: 'USER_AUTH', AuthParameters: { USERNAME: 'alice', PREFERRED_CHALLENGE: 'PASSWORD', PASSWORD: password },
-  }));
-  const humanToken = auth.AuthenticationResult?.AccessToken;
+  // passkey を持つ人はパスワードでログインできないので、画面のトークンを貼ってもらう（scripts/paste-token.mjs）
+  const humanToken = await askToken('alice', core.PasskeyClientId);
   if (!humanToken) {
     check('alice でログインできる', false, auth.ChallengeName ?? '');
   } else {

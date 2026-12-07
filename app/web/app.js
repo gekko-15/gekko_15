@@ -1,5 +1,8 @@
 // gekko の最小の画面（段階 4b-6）。ビルドせず、ブラウザーがそのまま読む。
-// ログインは Cognito の管理されたログイン（認可コードと PKCE）。トークンは sessionStorage に置き、タブを閉じれば消える。
+// ログインは 2 通り。passkey は、署名と同じ passkey で、Cognito のカスタムの認証を画面から呼ぶ（passkey のクライアント。
+// InitiateAuth と RespondToAuthChallenge）。パスワードは、Cognito の管理されたログイン（登録のクライアント。認可コードと PKCE）。
+// パスワードで入ったトークンは、初めの passkey の登録にしか使えない（R-94）。画面も登録の区画だけを出し、登録が済んだら
+// ログアウトして、passkey でログインし直してもらう。トークンは sessionStorage に置き、タブを閉じれば消える。
 // AI が書いた文（会話の返事、作業の報告、差分）を出すので、HTML として解釈させない。要素はすべて textContent で作る。
 // 進みは、画面が取りに行く（設計書 2 節）。開いたとき、操作の後、「最新にする」を押したとき。
 
@@ -36,6 +39,9 @@ function notice(msg, kind = 'error') {
 // --- ログイン ---
 const session = () => JSON.parse(sessionStorage.getItem(KEY) ?? 'null');
 
+const keep = (access, expiresIn) => sessionStorage.setItem(KEY, JSON.stringify({ access, exp: Date.now() + (expiresIn - 60) * 1000 }));
+
+// パスワードでのログイン（管理されたログイン）
 async function login() {
   const verifier = random(32);
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
@@ -56,7 +62,63 @@ async function finishLogin(params) {
   });
   if (!r.ok) throw new Error(`トークンを取れない（${r.status}）。もう一度ログインする`);
   const t = await r.json();
-  sessionStorage.setItem(KEY, JSON.stringify({ access: t.access_token, exp: Date.now() + (t.expires_in - 60) * 1000 }));
+  keep(t.access_token, t.expires_in);
+}
+
+// passkey でのログイン。Cognito のユーザープールの API を、認証なしで呼ぶ（公開のクライアント）
+const COGNITO = cfg.cognitoEndpoint ?? `https://cognito-idp.${cfg.region}.amazonaws.com/`;
+async function cognito(op, body) {
+  const r = await fetch(COGNITO, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-amz-json-1.1', 'x-amz-target': `AWSCognitoIdentityProviderService.${op}` },
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`ログインできない: ${data.message ?? data.__type ?? r.status}`);
+  return data;
+}
+
+// passkey のログインの始め。challenge と、その人の有効な passkey の資格情報の ID を受け取る
+async function startPasskey(u) {
+  const start = await cognito('InitiateAuth', { AuthFlow: 'CUSTOM_AUTH', ClientId: cfg.passkeyClientId, AuthParameters: { USERNAME: u } });
+  const p = start.ChallengeParameters ?? {};
+  if (start.ChallengeName !== 'CUSTOM_CHALLENGE' || !p.challenge) throw new Error('passkey のログインを始められない');
+  return { start, p, ids: JSON.parse(p.credentialIds ?? '[]') };
+}
+
+// パスワードでのログイン。passkey を持つ人は管理されたログインで拒まれ、Cognito のエラーのページから画面へ戻れない。
+// そのため、移る前に passkey があるかを確かめ、あれば移らずに passkey でのログインを案内する
+async function passwordLogin(username) {
+  const u = username.trim();
+  if (!u) throw new Error('利用者名を入れる');
+  const { ids } = await startPasskey(u);
+  if (ids.length) throw new Error('この利用者名には passkey が登録されている。パスワードでは入れないので、「passkey でログイン」を押す');
+  localStorage.setItem('gekko.user', u);
+  await login();
+}
+
+async function passkeyLogin(username) {
+  const u = username.trim();
+  if (!u) throw new Error('利用者名を入れる');
+  const { start, p, ids } = await startPasskey(u);
+  if (!ids.length) throw new Error('この利用者名には passkey が登録されていない。初めて使うときは、パスワードでログインして passkey を登録する');
+  const cred = await navigator.credentials.get({
+    publicKey: {
+      challenge: fromB64url(p.challenge), rpId: location.hostname, userVerification: 'required', timeout: 120000,
+      allowCredentials: ids.map((id) => ({ type: 'public-key', id: fromB64url(id) })),
+    },
+  });
+  const r = cred.response;
+  const done = await cognito('RespondToAuthChallenge', {
+    ChallengeName: 'CUSTOM_CHALLENGE', ClientId: cfg.passkeyClientId, Session: start.Session,
+    ChallengeResponses: {
+      USERNAME: p.USERNAME ?? u,
+      ANSWER: JSON.stringify({ credentialId: cred.id, clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.authenticatorData), signature: b64url(r.signature) }),
+    },
+  });
+  if (!done.AuthenticationResult) throw new Error('passkey を確かめられなかった。もう一度試す');
+  keep(done.AuthenticationResult.AccessToken, done.AuthenticationResult.ExpiresIn);
+  localStorage.setItem('gekko.user', u);
 }
 
 function logout() {
@@ -87,7 +149,12 @@ const has = (...roles) => roles.some((g) => S.me?.groups.includes(g));
 
 async function refresh() {
   try {
-    const [me, list, conv] = await Promise.all([api('GET', '/me'), api('GET', '/tickets'), api('GET', '/conversation')]);
+    const me = await api('GET', '/me');
+    if (!me.viaPasskey) {
+      S.me = me;
+      return showEnroll();
+    }
+    const [list, conv] = await Promise.all([api('GET', '/tickets'), api('GET', '/conversation')]);
     S.me = me;
     S.tickets = list.tickets;
     S.messages = conv.messages;
@@ -163,7 +230,7 @@ async function sign() {
   const { ticketId, kind, items, answers } = S.signing;
   if (!items.every((i) => answers[i] === 'yes')) throw new Error('チェックリストのすべてに「はい」を付ける');
   const c = await api('POST', `/tickets/${ticketId}/challenge`, { kind, answers });
-  if (!S.me.passkeys.length) throw new Error('署名の passkey がない。先に「署名の passkey」で登録する');
+  if (!S.me.passkeys.length) throw new Error('passkey がない。先に「passkey」のタブで登録する');
   const cred = await navigator.credentials.get({
     publicKey: {
       challenge: fromB64url(c.challenge), rpId: location.hostname, userVerification: 'required', timeout: 120000,
@@ -183,14 +250,53 @@ function showLogin(msg) {
   $('tabs').hidden = $('refresh').hidden = $('logout').hidden = true;
   $('who').textContent = '';
   $('fetched').textContent = '';
+  const name = h('input', { type: 'text', id: 'username', autocomplete: 'username', placeholder: '利用者名', value: localStorage.getItem('gekko.user') ?? '' });
+  const viaPasskey = async (e) => {
+    e.preventDefault();
+    try {
+      await passkeyLogin(name.value);
+      await refresh();
+    } catch (err) {
+      notice(err.name === 'NotAllowedError' ? 'passkey の確認が取り消されたか、時間切れになった。もう一度押す' : err.message);
+    }
+  };
   $('main').replaceChildren(h('section', { class: 'login' },
     h('p', {}, 'gekko を使うには、ログインする。'),
     msg ? h('p', { class: 'muted' }, msg) : null,
-    h('button', { type: 'button', class: 'primary', onclick: login }, 'ログインする')));
+    h('form', { class: 'box', onsubmit: viaPasskey },
+      name, h('button', { type: 'submit', class: 'seal' }, 'passkey でログイン')),
+    h('p', { class: 'muted' }, '初めて使うときは、管理者から受け取ったパスワードでログインし、passkey を登録する。'),
+    h('button', { type: 'button', onclick: async () => { try { await passwordLogin(name.value); } catch (err) { notice(err.message); } } }, 'パスワードでログイン')));
+}
+
+// パスワードで入ったとき: passkey の登録だけを出す。登録が済んだら、ログアウトして passkey でログインし直してもらう
+function showEnroll() {
+  $('tabs').hidden = $('refresh').hidden = true;
+  $('logout').hidden = false;
+  $('who').textContent = S.me.user;
+  $('fetched').textContent = '';
+  const enroll = async () => {
+    try {
+      await registerPasskey();
+      localStorage.setItem('gekko.user', S.me.user);
+      sessionStorage.setItem('gekko.enrolled', '1');
+      logout();
+    } catch (e) {
+      notice(e.name === 'NotAllowedError' ? 'passkey の作成が取り消されたか、時間切れになった。もう一度押す' : e.message);
+    }
+  };
+  $('main').replaceChildren(S.me.passkeys.length
+    ? h('section', { class: 'login' },
+      h('p', {}, 'この利用者には passkey が登録されている。パスワードでは使えないので、ログアウトして「passkey でログイン」で入る。'),
+      h('button', { type: 'button', class: 'primary', onclick: logout }, 'ログアウトする'))
+    : h('section', { class: 'login' },
+      h('p', {}, 'gekko を使う前に、この端末で passkey を登録する。'),
+      h('p', { class: 'muted' }, 'passkey は、ログインと、提出、承認、採用の署名に使う。登録すると、パスワードではログインできなくなる。端末をなくしたときは、管理者に passkey を失効させてもらい、登録し直す。'),
+      h('button', { type: 'button', class: 'seal', onclick: enroll }, 'passkey を登録する')));
 }
 
 function render() {
-  if (!S.me) return;
+  if (!S.me || !S.me.viaPasskey) return;
   $('tabs').hidden = $('refresh').hidden = $('logout').hidden = false;
   $('who').textContent = `${S.me.user}（${S.me.groups.join('、') || '役なし'}）`;
   $('fetched').textContent = S.fetchedAt ? `取得 ${time(S.fetchedAt)}` : '';
@@ -326,10 +432,10 @@ function conversationView() {
 
 function passkeysView() {
   return h('section', { class: 'panel' },
-    h('h2', {}, '署名の passkey'),
-    h('p', { class: 'muted' }, '提出、承認、採用の署名に使う。ログインの passkey とは別に、この画面で登録する。'),
-    S.me.passkeys.length ? h('ul', {}, S.me.passkeys.map((p) => h('li', { class: 'mono' }, `${short(p.credentialId, 20)}  ${time(p.createdAt)}`))) : h('p', { class: 'muted' }, 'まだ登録していない'),
-    h('button', { type: 'button', class: 'seal', onclick: () => act(registerPasskey, '署名の passkey を登録した') }, '登録する'));
+    h('h2', {}, 'passkey'),
+    h('p', { class: 'muted' }, 'ログインと、提出、承認、採用の署名に使う。この画面のアプリが公開鍵を持ち、ログインと署名を確かめる。'),
+    h('p', { class: 'muted' }, 'passkey は 1 人 1 つ。端末をなくしたときや、端末の passkey を消したときは、管理者にリセットを頼み、登録し直す。'),
+    h('ul', {}, S.me.passkeys.map((p) => h('li', { class: 'mono' }, `${short(p.credentialId, 20)}  ${time(p.createdAt)}`))));
 }
 
 // --- 始める ---
@@ -345,7 +451,11 @@ try {
   }
   if (params.has('code')) await finishLogin(params);
   if (session()?.exp > Date.now()) await refresh();
-  else showLogin();
+  else if (sessionStorage.getItem('gekko.enrolled')) {
+    sessionStorage.removeItem('gekko.enrolled');
+    showLogin('passkey を登録した。次からは「passkey でログイン」で入る。');
+    notice('passkey を登録した。passkey でログインする', 'ok');
+  } else showLogin();
 } catch (e) {
   showLogin(e.message);
 }

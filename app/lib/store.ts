@@ -103,15 +103,41 @@ export async function putSeries(s: Series): Promise<void> {
   await db().send(new PutCommand({ TableName: T(), Item: { pk: `S#${s.id}`, sk: 'META', ...s } }));
 }
 
-// --- 署名の passkey（ログインの passkey とは別に、アプリが登録する） ---
-export async function getPasskey(user: string, credentialId: string): Promise<JsonWebKey | undefined> {
+// --- passkey（アプリが登録し、署名とログインに使う） ---
+// 端末をなくしたときは、記録を消さずに失効の印（revokedAt）を付ける。失効した passkey は、ログインと新しい署名に
+// 使えない。監査は過去の署名を記録の公開鍵で確かめ直すので、includeRevoked で失効したものも引く。
+export async function getPasskey(user: string, credentialId: string, opts: { includeRevoked?: boolean } = {}): Promise<JsonWebKey | undefined> {
   const r = await db().send(new GetCommand({ TableName: T(), Key: { pk: `U#${user}`, sk: `PK#${credentialId}` } }));
-  return r.Item?.jwk as JsonWebKey | undefined;
+  if (!r.Item || (r.Item.revokedAt && !opts.includeRevoked)) return undefined;
+  return r.Item.jwk as JsonWebKey;
 }
 
-export async function listPasskeys(user: string): Promise<{ credentialId: string; createdAt: string }[]> {
+async function queryPasskeys(user: string) {
   const r = await db().send(new QueryCommand({ TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ExpressionAttributeValues: { ':p': `U#${user}`, ':s': 'PK#' } }));
-  return (r.Items ?? []).map((i) => ({ credentialId: i.credentialId, createdAt: i.createdAt }));
+  return (r.Items ?? []).map((i) => ({ credentialId: i.credentialId as string, createdAt: i.createdAt as string, revokedAt: i.revokedAt as string | undefined }));
+}
+
+/** 有効な passkey の一覧。 */
+export async function listPasskeys(user: string): Promise<{ credentialId: string; createdAt: string }[]> {
+  return (await queryPasskeys(user)).filter((p) => !p.revokedAt).map(({ credentialId, createdAt }) => ({ credentialId, createdAt }));
+}
+
+/** 失効したものも含めた一覧（復旧のスクリプトが、失効させる前に見せる）。 */
+export async function listAllPasskeys(user: string) {
+  return queryPasskeys(user);
+}
+
+/** 有効な passkey をすべて失効させ、失効させた数を返す。 */
+export async function revokePasskeys(user: string): Promise<number> {
+  const at = new Date().toISOString();
+  const active = (await queryPasskeys(user)).filter((p) => !p.revokedAt);
+  for (const p of active) {
+    await db().send(new UpdateCommand({
+      TableName: T(), Key: { pk: `U#${user}`, sk: `PK#${p.credentialId}` },
+      UpdateExpression: 'SET revokedAt = :at', ConditionExpression: 'attribute_exists(pk) AND attribute_not_exists(revokedAt)', ExpressionAttributeValues: { ':at': at },
+    }));
+  }
+  return active.length;
 }
 
 export async function putPasskey(user: string, credentialId: string, jwk: JsonWebKey): Promise<void> {
