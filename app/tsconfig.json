@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["lib", "test", "functions", "runner"]
+  "include": ["lib", "test", "functions", "runner", "scripts"]
 }

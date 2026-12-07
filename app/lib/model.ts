@@ -50,7 +50,8 @@ export interface WorkTicket extends TicketBase {
 
 export interface MergeTicket extends TicketBase {
   type: 'merge';
-  content: { series: string[]; base: string };
+  /** heads は系列ごとにマージに入れるコミット（下書きのときの最後の採用）。承認の署名がこれを固定する。 */
+  content: { series: string[]; heads: Record<string, string>; base: string };
   approvalId?: string;
   merge?: { commit: string; branch: string; buildId: string; mainBefore: string };
 }

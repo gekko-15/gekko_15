@@ -63,7 +63,10 @@ async function prepareMerge(i: { ticketId: string }) {
   for (const id of t.content.series) {
     const s = await getSeries(id);
     if (!s) throw new Error(`系列 ${id} がない`);
-    const m = await gh.call('POST', `${R}/merges`, { base: branch, head: s.lastAdopted, commit_message: `gekko: マージチケット ${t.id} に系列 ${id} を入れる` });
+    // 入れるのは承認で署名したコミット。下書きの後に採用が進んでいたら、マージチケットを作り直させる
+    const adopted = t.content.heads[id];
+    if (!adopted || s.lastAdopted !== adopted) throw new Error(`系列 ${id} の最後の採用が、承認したコミットと違う。マージチケットを作り直す`);
+    const m = await gh.call('POST', `${R}/merges`, { base: branch, head: adopted, commit_message: `gekko: マージチケット ${t.id} に系列 ${id} を入れる` });
     if (m.status === 409) throw new Error(`系列 ${id} が衝突した`);
     if (m.status >= 300) throw new Error(`系列 ${id} をマージできない: ${m.status}`);
   }

@@ -57,11 +57,13 @@ async function create(user: string, groups: string[], b: any): Promise<Ticket> {
     need(groups, ['librarian', 'developer']);
     const ids: string[] = Array.isArray(b.series) ? b.series.map(String) : [];
     if (!ids.length) throw new HttpError(400, 'マージに入れる系列がない');
+    const heads: Record<string, string> = {};
     for (const id of ids) {
       const s = await getSeries(id);
       if (!s || s.lastAdopted === s.base) throw new HttpError(400, `系列 ${id} に採用がない`);
+      heads[id] = s.lastAdopted;
     }
-    const t: MergeTicket = { ...base, id: await nextTicketId('merge'), type: 'merge', title: String(b.title ?? `マージ: ${ids.join(', ')}`), content: { series: ids, base: await mainHead() } };
+    const t: MergeTicket = { ...base, id: await nextTicketId('merge'), type: 'merge', title: String(b.title ?? `マージ: ${ids.join(', ')}`), content: { series: ids, heads, base: await mainHead() } };
     return t;
   }
   if (b.type === 'release') {
