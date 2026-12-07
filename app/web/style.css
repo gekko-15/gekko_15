@@ -1,0 +1,80 @@
+/* gekko の最小の画面。色の決まりはモック（mock/mock.css）に合わせ、ここで新しく書く。
+   署名（人の判断）はマゼンタ、AI が書いたものは紫、人の番は琥珀、拒否と失敗は赤。 */
+:root {
+  color-scheme: dark;
+  --page: #13242a;
+  --paper: #10211f;
+  --surface: #1a3034;
+  --rule: rgba(160, 236, 220, .16);
+  --ink: #e2f1ed;
+  --ink2: #a2bdb7;
+  --accent: #43f5c8;
+  --ai: #b794ff;
+  --ai-soft: rgba(183, 148, 255, .13);
+  --seal: #ff4fd8;
+  --seal-soft: rgba(255, 79, 216, .13);
+  --wait: #ffb547;
+  --ng: #ff4d6d;
+  --ng-soft: rgba(255, 77, 109, .14);
+  --on: #0c1a1d;
+  --font: "Noto Sans JP", "Hiragino Sans", system-ui, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.6 var(--font); }
+h2 { font-size: 18px; margin: 0 0 12px; color: var(--accent); }
+h3 { font-size: 14px; margin: 18px 0 6px; }
+pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 13px/1.5 var(--mono); }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--rule); padding: 4px 12px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.primary { background: var(--accent); color: var(--on); border-color: var(--accent); }
+button.seal { border-color: var(--seal); color: var(--seal); }
+input, textarea { font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--rule); padding: 4px 6px; width: 100%; }
+input[type="checkbox"] { width: auto; }
+input[type="number"] { width: 6em; }
+
+.bar { display: flex; gap: 12px; align-items: center; padding: 8px 16px; background: var(--paper); border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
+.brand { color: var(--accent); letter-spacing: .08em; }
+.bar nav { display: flex; gap: 4px; }
+.bar nav button.on { background: var(--accent); color: var(--on); }
+.spacer { flex: 1; }
+.muted { color: var(--ink2); }
+.mono { font-family: var(--mono); }
+.notice { margin: 0; padding: 8px 16px; }
+.notice.error { background: var(--ng-soft); color: var(--ng); }
+.notice.ok { background: var(--ai-soft); color: var(--ink); }
+
+main { padding: 16px; }
+.cols { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+.panel { background: var(--paper); border: 1px solid var(--rule); padding: 16px; }
+.login { max-width: 420px; margin: 48px auto; text-align: center; }
+.box { border: 1px solid var(--rule); padding: 12px; margin: 12px 0; display: grid; gap: 8px; }
+.box.seal { border-color: var(--seal); background: var(--seal-soft); }
+.box h3 { margin: 0; }
+
+table.list { width: 100%; border-collapse: collapse; }
+table.list th, table.list td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--rule); }
+table.list tbody tr { cursor: pointer; }
+table.list tbody tr:hover, table.list tr.sel { background: var(--surface); }
+
+.state { padding: 0 6px; border: 1px solid var(--rule); font-size: 12px; white-space: nowrap; }
+.s-draft, .s-submitted, .s-review { border-color: var(--wait); color: var(--wait); }
+.s-approved, .s-adopting { border-color: var(--ai); color: var(--ai); }
+.s-adopted, .s-done { border-color: var(--accent); color: var(--accent); }
+.s-failed { border-color: var(--ng); color: var(--ng); }
+
+.field { display: grid; grid-template-columns: 9em 1fr; gap: 8px; padding: 4px 0; border-bottom: 1px dotted var(--rule); }
+.field .k { color: var(--ink2); }
+.check { display: flex; gap: 8px; align-items: center; }
+.stack { display: grid; gap: 2px; }
+.row { display: flex; gap: 16px; }
+li.seal { color: var(--seal); }
+.ng { color: var(--ng); }
+h3.ai, pre.ai { color: var(--ai); }
+pre.ai, pre.diff { background: var(--surface); padding: 8px; max-height: 420px; overflow: auto; }
+
+.msg { border-bottom: 1px solid var(--rule); padding: 8px 0; display: grid; gap: 6px; }
+.msg .ai { border-left: 3px solid var(--ai); padding-left: 8px; color: var(--ai); }
+.msg .ai.ng { border-left-color: var(--ng); color: var(--ng); }

@@ -3,7 +3,7 @@
 **この文書の読み手:** gekko を作る・試す開発者と、デプロイする持ち主。Node.js と AWS の基礎は知っている前提。何を作るかは [設計書](../docs/design.md)、今どこまで作ったかと合格の基準は [計画の 7 節](../work/plan.md#7-全体を薄く通す段階-4) にある。
 
 ## 要旨
-- **今あるもの:** 中核のスタック（`Gekko15Core`）と、エージェントのスタック（`Gekko15Agents`）。どちらも CDK で、持ち主がデプロイする。監査の辿りは手元のスクリプトで流す。画面はまだない。
+- **今あるもの:** 中核のスタック（`Gekko15Core`）と、エージェントのスタック（`Gekko15Agents`）。どちらも CDK で、持ち主がデプロイする。画面は中核のスタックが置く。監査の辿りは手元のスクリプトで流す。
 - **試験:** `npm test` で回す。AWS も GitHub も呼ばない。passkey と JWT-SVID は、試験の中で作った鍵で模す。
 - **確かめ:** デプロイの後に `scripts/check-*.mjs` を流す。どれも、合格と不合格を 1 行ずつ出す。
 - **動く環境:** Node 24。TypeScript は、ビルドせず、Node が型を外して直に走らせる。エージェントのランチャーだけは Python である。
@@ -23,13 +23,14 @@ npm run typecheck # 型の検査
 | `functions/` | Lambda の入口（アプリの API、署名を確かめるサービス、IdP、MCP サーバー、流れ、コミットとマージ）と、カスタムリソース（IdP の鍵、エージェントのイメージ、Runtime） |
 | `infra/` | CDK のスタック 2 つ。`bin/gekko.ts` が組み立てる |
 | `agent/` | エージェントのイメージ。箱の外のランチャー（`launcher.py`）、箱の中のエージェント（`agent.js`）、Box のプロファイルと規則（`box/`）、エージェントのバージョンの指示（`instructions/`） |
+| `web/` | 画面。ビルドせず、ブラウザーがそのまま読む。設定（API の URL、クライアント ID、ログインのドメイン）は、デプロイのときに `config.json` として置く |
 | `runner/` | CodeBuild で走る手順（bundle、テスト、採用の中身、マージのテスト、デプロイ）。対象のリポジトリのものは使わない |
 | `scripts/` | デプロイ、利用者の作成、推論のトークンの登録、確かめ、監査のスクリプト |
 
 ## デプロイする
 持ち主が、AWS の資格情報（`aws sso login`）を用意して、`app/` で次の順に流す。各スクリプトは、作るものと前提を先頭のコメントに書いている。
 
-1. `bash scripts/deploy-core.sh`: 中核のスタック。GitHub App の鍵は、先に [probes/merge-app の手順](../probes/merge-app/README.md) で SSM に置いておく。
+1. `bash scripts/deploy-core.sh`: 中核のスタックと画面。GitHub App の鍵は、先に [probes/merge-app の手順](../probes/merge-app/README.md) で SSM に置いておく。
 2. `node scripts/users.mjs`: デモの利用者 alice と bob を作る。パスワードは画面に出さずに入力する。
 3. `node scripts/put-inference-token.mjs`: 推論のトークンを AgentCore Identity に置く。トークンは環境変数から読む。
 4. `bash scripts/deploy-agents.sh`: エージェントのスタック。イメージを CodeBuild で作るので、初回は 15 分ほどかかる。
@@ -41,10 +42,20 @@ npm run typecheck # 型の検査
 |---|---|
 | `scripts/check-core.mjs` | IdP の JWKS、MCP サーバーの拒否、鍵を読めるロール、bundle とテストのビルド |
 | `scripts/check-human.mjs` | 人間のトークンで MCP サーバーを呼べず、JWT-SVID の代わりにも使えない。alice のパスワードを入力する |
+| `scripts/check-web.mjs` | 画面と `config.json`、トークンなしの拒否、CORS、ログインの入口、トークンの端点がコードの交換を許すこと |
 | `scripts/check-agents.mjs` | Runtime と身元のテンプレート、実行ロールの拒否、箱の閉じ込め、会話の AI のトークンの交換。alice のパスワードを入力する |
 | `scripts/audit.ts` | 動いているバージョンから、リリース、マージ、作業、変更チケットまで辿り、署名とハッシュを確かめ直す |
 
 手元の AWS CLI（2.38）は、Runtime の身元のテンプレートの項目を応答から落とす。Runtime の状態は SDK で読む（[事実 7-3](../docs/knowledge/findings/7-3.md)）。
+
+## 画面を使う
+画面の URL は、中核のスタックの出力 `AppOrigin` にある。利用者 alice と bob（`scripts/users.mjs` で作った）でログインする。
+
+1. 「署名の passkey」で「登録する」を押す。提出、承認、採用の署名は、この passkey で行う。ログインの passkey とは別である。
+2. 開発者は「会話」で変更を頼み、AI に起票させる。返事は「最新にする」で取りに行く。
+3. 「チケット」で、変更チケットから作業チケットを下書きし、提出する。承認者が承認すると、作業が始まる。署名は、チェックリストのすべてに「はい」を付けてから passkey で行う。
+
+画面は、自分から取りに行くまで新しい状態を出さない。操作の後と「最新にする」で取り直す（設計書 2 節）。
 
 ## 片付ける
 この手順は、まだ流していない。消す前に、対象を一覧で確かめる。

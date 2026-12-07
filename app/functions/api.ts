@@ -7,7 +7,12 @@
 //   PUT  /api/tickets/{id}       下書きの作業チケットの計画を直す
 //   POST /api/passkeys/options   署名の passkey の登録を始める
 //   POST /api/passkeys           署名の passkey を登録する
-import { getSeries, getTicket, listBuilds, listCalls, listPasskeys, listSignatures, listTickets, nextTicketId, putChallenge, putPasskey, putSeries, putTicket, takeChallenge } from '../lib/store.ts';
+//   GET  /api/tickets/{id}/result 作業チケットの差分と報告（記録のバケットから読む）
+//   GET  /api/conversation       自分の会話（発言と返事の直近 50 件）
+//   POST /api/conversation       発言を置き、会話の Lambda を非同期で起こす。返事は GET で取りに行く（設計書 2 節）
+import { randomBytes } from 'node:crypto';
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
+import { getObjectText, listMessages, putMessage, getSeries, getTicket, listBuilds, listCalls, listPasskeys, listSignatures, listTickets, nextTicketId, putChallenge, putPasskey, putSeries, putTicket, takeChallenge } from '../lib/store.ts';
 import { assertNoInferenceToken } from '../lib/secret-guard.ts';
 import { publicGet } from '../lib/github.ts';
 import { registrationOptions, verifyRegistration } from '../lib/passkey.ts';
@@ -15,6 +20,7 @@ import { nowIso, type MergeTicket, type ReleaseTicket, type Ticket, type WorkPla
 import { bodyOf, HttpError, json, userOf, type HttpEvent, type HttpResult } from '../lib/http.ts';
 
 const REPO = process.env.REPO!;
+const lambda = new LambdaClient({});
 const mainHead = async (): Promise<string> => (await publicGet(`/repos/${REPO}/commits/main`)).sha;
 
 function need(groups: string[], any: string[]) {
@@ -109,6 +115,30 @@ async function route(event: HttpEvent): Promise<HttpResult> {
     t.updatedAt = nowIso();
     await putTicket(t, 'draft');
     return json(200, t);
+  }
+  const r = path.match(/^\/tickets\/([A-Z]-\d+)\/result$/);
+  if (r && method === 'GET') {
+    const t = await getTicket<WorkTicket>(r[1]);
+    if (!t || t.type !== 'work') throw new HttpError(404, `作業チケット ${r[1]} がない`);
+    if (!t.result) throw new HttpError(404, `作業チケット ${r[1]} に結果がまだない`);
+    const [diff, report] = await Promise.all([getObjectText('RECORD_BUCKET', t.result.diffKey), getObjectText('RECORD_BUCKET', t.result.reportKey)]);
+    return json(200, { ticketId: t.id, diff, report, diffSha256: t.result.diffSha256, at: t.result.at });
+  }
+  if (method === 'GET' && path === '/conversation') return json(200, { messages: await listMessages(user), at: nowIso() });
+  if (method === 'POST' && path === '/conversation') {
+    need(groups, ['developer']);
+    const message = String(bodyOf(event).message ?? '').trim();
+    if (!message) throw new HttpError(400, '発言が空');
+    if (message.length > 4000) throw new HttpError(400, '発言は 4000 字まで');
+    assertNoInferenceToken(message);
+    // 人間のトークンは、会話の Lambda の呼び出しの中だけで渡す。記録には置かない
+    const humanToken = (event.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
+    if (!humanToken) throw new HttpError(401, 'トークンがない');
+    const at = nowIso();
+    const m = { id: `${at}#${randomBytes(3).toString('hex')}`, user, message, status: 'pending' as const, at };
+    await putMessage(m);
+    await lambda.send(new InvokeCommand({ FunctionName: process.env.CONVERSE_FUNCTION!, InvocationType: 'Event', Payload: new TextEncoder().encode(JSON.stringify({ message: m, humanToken })) }));
+    return json(202, m);
   }
   if (method === 'POST' && path === '/passkeys/options') {
     const opts = await registrationOptions(rp, user, (await listPasskeys(user)).map((p) => p.credentialId));

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>gekko</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <strong class="brand">gekko</strong>
+    <nav id="tabs" hidden>
+      <button type="button" data-tab="tickets">チケット</button>
+      <button type="button" data-tab="conversation">会話</button>
+      <button type="button" data-tab="passkeys">署名の passkey</button>
+    </nav>
+    <span class="spacer"></span>
+    <span id="who"></span>
+    <span id="fetched" class="muted"></span>
+    <button type="button" id="refresh" hidden>最新にする</button>
+    <button type="button" id="logout" hidden>ログアウト</button>
+  </header>
+  <p id="notice" class="notice" hidden></p>
+  <main id="main">
+    <p class="muted">読み込んでいる…</p>
+  </main>
+</body>
+</html>

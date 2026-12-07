@@ -182,3 +182,30 @@ export async function listCalls(ticketId: string): Promise<CallRecord[]> {
   const r = await db().send(new QueryCommand({ TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ExpressionAttributeValues: { ':p': `T#${ticketId}`, ':s': 'CALL#' } }));
   return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...c }) => c as CallRecord);
 }
+
+// --- 会話（人ごと）。発言と返事を 1 件にまとめ、返事が来たら同じ件を書き換える。人間のトークンは置かない ---
+export interface ConversationMessage {
+  id: string;
+  user: string;
+  message: string;
+  status: 'pending' | 'done' | 'error';
+  reply?: string;
+  error?: string;
+  turns?: number;
+  /** 会話の AI が使ったトークンの主張（sub は人間、act は会話のエージェント）。トークンの値は置かない */
+  token?: { sub?: string; act?: string; scope?: string };
+  at: string;
+  repliedAt?: string;
+}
+
+export async function putMessage(m: ConversationMessage): Promise<void> {
+  await db().send(new PutCommand({ TableName: T(), Item: { pk: `CONV#${m.user}`, sk: `MSG#${m.id}`, ...m } }));
+}
+
+export async function listMessages(user: string, limit = 50): Promise<ConversationMessage[]> {
+  const r = await db().send(new QueryCommand({
+    TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ExpressionAttributeValues: { ':p': `CONV#${user}`, ':s': 'MSG#' },
+    ScanIndexForward: false, Limit: limit,
+  }));
+  return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...m }) => m as ConversationMessage).reverse();
+}

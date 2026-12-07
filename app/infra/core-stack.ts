@@ -19,6 +19,7 @@ import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Asset } from 'aws-cdk-lib/aws-s3-assets';
+import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import { Provider } from 'aws-cdk-lib/custom-resources';
@@ -131,7 +132,9 @@ export class CoreStack extends Stack {
     const idpIssuer = `${api.apiEndpoint}/idp`;
 
     // --- Lambda ---
-    const fn = (id: string, entry: string, handler: string, env: Record<string, string>, timeout = Duration.seconds(30)) =>
+    // bundleSdk: Lambda のランタイムに入る SDK の版は決まっていない（ランタイムの版とリージョンで変わる）。
+    // AgentCore の SDK のように新しいクライアントを使う関数は、SDK も束ねて持つ
+    const fn = (id: string, entry: string, handler: string, env: Record<string, string>, timeout = Duration.seconds(30), bundleSdk = false) =>
       new NodejsFunction(this, id, {
         entry: path.join(ROOT, entry), handler, runtime: lambda.Runtime.NODEJS_24_X, architecture: lambda.Architecture.ARM_64,
         memorySize: 512, timeout,
@@ -140,6 +143,7 @@ export class CoreStack extends Stack {
         bundling: {
           format: OutputFormat.ESM, target: 'node24', mainFields: ['module', 'main'], minify: false, sourceMap: false,
           banner: "import{createRequire as __cr}from'module';const require=__cr(import.meta.url);",
+          ...(bundleSdk ? { externalModules: [] } : {}),
         },
       });
 
@@ -219,7 +223,7 @@ export class CoreStack extends Stack {
     const mcpUrl = mcpFn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.NONE });
 
     // --- 流れの手順、コミットとマージのサービス ---
-    const flowFn = fn('Flow', 'functions/flow.ts', 'handler', { ...pipelineEnv, WORK_RUNTIME_PARAM: PARAMS.workRuntime }, Duration.minutes(2));
+    const flowFn = fn('Flow', 'functions/flow.ts', 'handler', { ...pipelineEnv, WORK_RUNTIME_PARAM: PARAMS.workRuntime }, Duration.minutes(2), true);
     table.grantReadWriteData(flowFn);
     artifacts.grantRead(flowFn);
     records.grantPut(flowFn);
@@ -241,8 +245,19 @@ export class CoreStack extends Stack {
     table.grantReadWriteData(sigFn);
     waits.grantReadWriteData(sigFn);
     records.grantPut(sigFn);
-    const apiFn = fn('AppApi', 'functions/api.ts', 'handler', { ...pipelineEnv, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin });
+    // 会話の Lambda。アプリの API が非同期で起こす。起票が重ならないよう、再試行しない
+    const converseFn = fn('Converse', 'functions/converse.ts', 'handler', { CONVERSATION_RUNTIME_PARAM: PARAMS.conversationRuntime }, Duration.minutes(6), true);
+    converseFn.configureAsyncInvoke({ retryAttempts: 0, maxEventAge: Duration.minutes(10) });
+    table.grantReadWriteData(converseFn);
+    converseFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter'], resources: [this.param(PARAMS.conversationRuntime)] }));
+    // 資源の * は、Runtime のエンドポイントの ARN（runtime/<id>/runtime-endpoint/DEFAULT）も含む。サービスは両方で認可する
+    converseFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [`arn:aws:bedrock-agentcore:${region}:${account}:runtime/gekko15_conversation-*`] }));
+
+    const apiFn = fn('AppApi', 'functions/api.ts', 'handler', { ...pipelineEnv, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, CONVERSE_FUNCTION: converseFn.functionName });
     table.grantReadWriteData(apiFn);
+    records.grantRead(apiFn, 'diffs/*');
+    records.grantRead(apiFn, 'reports/*');
+    converseFn.grantInvoke(apiFn);
 
     // --- 流れ ---
     // 流れは署名を確かめるサービスに承認を待たせ、サービスは流れを起こす。参照の輪を作らないよう、
@@ -277,6 +292,18 @@ export class CoreStack extends Stack {
       properties: { ParameterName: PARAMS.idpKey },
     });
     idpFn.node.addDependency(keyResource);
+
+    // --- 画面（app/web/）と、画面が読む設定。設定には公開してよい値だけを入れる ---
+    new s3deploy.BucketDeployment(this, 'WebDeploy', {
+      destinationBucket: web,
+      sources: [
+        s3deploy.Source.asset(path.join(ROOT, 'web')),
+        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, clientId: client.userPoolClientId, loginDomain: domain.baseUrl() }),
+      ],
+      distribution: cdn,
+      distributionPaths: ['/*'],
+      logGroup: new logs.LogGroup(this, 'WebDeployLogs', { retention, removalPolicy: RemovalPolicy.DESTROY }),
+    });
 
     // --- 出力（エージェントのスタックと、手元のスクリプトが読む） ---
     const out = (name: string, value: string) => new CfnOutput(this, name, { value, exportName: `Gekko15-${name}` });
