@@ -1,0 +1,101 @@
+# gekko のエージェント（作業と会話）を Box の中で動かすプロファイル。AgentCore Runtime 用の形で、CLI を使わずに書いた。
+# 段階 4a で CLI が生成した形（probes/box-identity）に合わせ、次の 3 つを変えた。
+#   - 受け口を 127.0.0.1:8090 にする。8080 は箱の外のランチャーが受ける（事実 6-1）。
+#   - Bedrock への経路を置かない。推論はサブスクリプションで行う。
+#   - AI のコマンドは Box のシェル（${{ box }}/bin/bash）が規則に照らして走らせる（gekko-shell.dw）。
+#     git は @box/git の道具として起こし、ワーキングコピーを読み書きさせる。AI がテストに渡す差分を作るためである。
+#     外への通信は、下の egress だけである。
+# __MCP_HOST__ は、イメージを作るときに MCP サーバーのホストに置き換える（Dockerfile）。
+# AWS_ACCESS_KEY_ID と AWS_SECRET_ACCESS_KEY は代用の文字列で、何も認証しない。
+packs = [ "@box/base", "@box/agentcore", "@box/git" ]
+policies = [ "aws-metadata-block.dw", "link-local.dw", "handoff.dw", "gekko-shell.dw" ]
+
+[profile]
+name = "gekko15-agent"
+
+[project]
+access = "read"
+
+[agent]
+command = [ "/usr/local/bin/node", "${{ workspace }}/agent.js" ]
+
+[agent.env]
+PORT = "8081"
+AWS_REGION = "${{ inputs.aws.region }}"
+AWS_DEFAULT_REGION = "${{ inputs.aws.region }}"
+AWS_ACCESS_KEY_ID = "box-stand-in"
+AWS_SECRET_ACCESS_KEY = "box-stand-in"
+HOME = "${{ storage.home }}"
+CLAUDE_CONFIG_DIR = "${{ storage.config }}"
+CLAUDE_CODE_TMPDIR = "${{ storage.tmp }}"
+TMPDIR = "${{ storage.tmp }}"
+GEKKO_WORK = "${{ storage.work }}"
+GEKKO_MCP_URL = "https://__MCP_HOST__/"
+DISABLE_AUTOUPDATER = "1"
+IS_SANDBOX = "1"
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
+SHELL = "${{ box }}/bin/bash"
+PATH = "/usr/local/bin:/usr/bin:/bin"
+
+[agent.filesystem]
+read = [ "${{ workspace }}", "/usr/local/lib", "/usr/local/bin", "/usr/lib/aarch64-linux-gnu", "~/handoff" ]
+# 箱の外のランチャーが置いたワーキングコピー。AI はここで読み書きし、結果の差分は箱の外で取る。
+write = [ "~/handoff" ]
+read_file = [ "/etc/hosts", { path = "/etc/resolv.conf", optional = true }, { path = "/etc/nsswitch.conf", optional = true }, { path = "/etc/passwd", optional = true }, { path = "/etc/ssl/certs/ca-certificates.crt", optional = true } ]
+exec = [ "/usr/local/bin", "/usr/local/lib", "/usr/lib/aarch64-linux-gnu" ]
+
+# git（@box/git）。Debian の git は補助のコマンドを /usr/lib/git-core に置く（pack が読むのは libexec）。
+# ワーキングコピーは ~/handoff にあり、道具の git には別に許す（手元の box run で確かめた）。
+[tool.git.filesystem]
+read = [ "/usr/lib/git-core", "/usr/share/git-core", "~/handoff" ]
+write = [ "~/handoff" ]
+
+# 箱の外のランチャーだけが呼ぶ。外からの呼び出しは、ランチャーの 8080 で受ける。
+[[agent.ingress]]
+listen = "127.0.0.1:8090"
+workload_port = 8081
+
+[storage]
+directories = [ "home", "config", "tmp", "work" ]
+
+# 推論。箱の中の CLAUDE_CODE_OAUTH_TOKEN は代用の文字列で、本物はゲートウェイが箱の外で付ける（事実 5-2）。
+[egress.anthropic-subscription]
+destinations = [ "api.anthropic.com" ]
+
+[egress.anthropic-subscription.secret]
+ref = "env://CLAUDE_CODE_OAUTH_TOKEN"
+phantom_prefix = "sk-ant-oat01-"
+
+[[egress.anthropic-subscription.backends]]
+url = "${{ inputs.gateway.url }}/egress-anthropic-subscription"
+
+[egress.anthropic-subscription.backends.auth]
+ref = "aws://"
+
+[egress.anthropic-subscription.backends.auth.aws]
+service = "bedrock-agentcore"
+region = "${{ inputs.aws.region }}"
+
+# MCP サーバー。トークンは x-gekko-token で運ぶ。Authorization はゲートウェイで外れる（事実 6-3）。
+[egress.mcp]
+destinations = [ "__MCP_HOST__" ]
+
+[[egress.mcp.backends]]
+url = "${{ inputs.gateway.url }}/egress-mcp"
+
+[egress.mcp.backends.auth]
+ref = "aws://"
+
+[egress.mcp.backends.auth.aws]
+service = "bedrock-agentcore"
+region = "${{ inputs.aws.region }}"
+
+[telemetry.agentcore]
+kind = "cloudwatch_logs"
+region = "${{ inputs.aws.region }}"
+log_group = "${{ inputs.runtime.log_group }}"
+log_stream = "${{ inputs.runtime.log_stream }}"
+include = [ "deny", "permit", "trace" ]
+
+[telemetry.agentcore.secret]
+ref = "aws://"

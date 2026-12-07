@@ -6,7 +6,7 @@
 - **解くこと:** 作業の開始、マージ、リリースを、署名した範囲の中だけで起こす。AI の身元と合否の証拠は、AI の言い分に頼らずに確かめる（[要件定義](requirements.md) の 3-5、3-8、3-9）。
 - **採る方式:** 署名を確かめるサービスが承認を記録して流れを再開し、流れが AI とパイプラインを起こす。AI は Box の中で動き、IdP が実行環境の資格情報で確かめて発行したトークンでだけツールを呼ぶ。テスト、マージ、デプロイは AI の外の CodeBuild が行う（[3 節](#3-構成は署名流れaiパイプラインを分ける)）。
 - **主な判断:** 承認の妥当性は署名を確かめるサービスの 1 か所で判定し、IdP と MCP サーバーは記録とトークンを見るだけにする（[代替案](#10-代替案とトレードオフ)）。
-- **費用:** 使った分だけ課金される部品で組み、月額の固定費は持ち主が許した 2 つだけにする（[判断 4](knowledge/decisions/4.md)）。
+- **費用:** 使った分だけ課金される部品で組み、月額の固定費は推論のトークンを置く秘密 1 つだけにする（[判断 4](knowledge/decisions/4.md)）。
 - **リスク:** プレビュー中の機能（Box と実行環境の身元）に頼る点。今の動きは試しで確かめた（[事実 5-1](knowledge/findings/5-1.md)、[事実 5-4](knowledge/findings/5-4.md)、[事実 6-1](knowledge/findings/6-1.md)）。
 
 ## 1. AI の身元は、IdP が確かめたトークンで判断する
@@ -79,7 +79,9 @@ gekko は、人の判断を記録する部品、流れを進める部品、AI、
 | パイプライン | CodeBuild（EC2 の arm、small） | テスト、一時的なマージとテスト、デプロイ | R-33〜R-42、R-82 |
 | 突き合わせ | Lambda。定期の実行は EventBridge Scheduler | GitHub と動いているバージョンを記録と比べる | R-55〜R-65 |
 
-エージェントの Runtime は、gekko の IaC が、Box のゲートウェイとその資源のポリシーと一緒に作る。CloudFormation と AgentCore の CLI は、身元のテンプレートを Runtime に付けられないので、Runtime は SDK で作る（[事実 6-1](knowledge/findings/6-1.md)）。Box のゲートウェイは、ポリシーで組にした Runtime の呼び出しだけを通すので、Runtime とポリシーを別々に作ると拒まれる（[事実 6-2](knowledge/findings/6-2.md)）。
+エージェントの Runtime は、gekko の IaC が、Box のゲートウェイとその資源のポリシーと一緒に作る。CloudFormation と AgentCore の CLI は、身元のテンプレートを Runtime に付けられないので、Runtime は SDK で作る（[事実 6-1](knowledge/findings/6-1.md)）。Box のゲートウェイの資源のポリシーは、Runtime の名前の接頭辞（`gekko15_`）で、通す Runtime のセッションを絞る。名前で絞るので、ポリシーを Runtime より先に作れ、Runtime を作り直してもポリシーは変わらない。ARN で組にすると、Runtime とポリシーを別々に作ったときに拒まれる（[事実 6-2](knowledge/findings/6-2.md)）。
+
+エージェントのイメージは 1 つで、CodeBuild で作り、ECR に既定の暗号化で置く。作業と会話の Runtime は同じイメージを使い、環境変数でロールを分ける。ランチャーは、ロールに合わない呼び出しを受け付けない。実行ロールも作業と会話で分け、作業のロールだけが bundle を読める。Runtime を SDK で作る権限には、エンドポイントの操作も含める（[事実 7-3](knowledge/findings/7-3.md)）。
 
 IdP の署名の鍵は、SSM Parameter Store の SecureString（AWS 管理のキー）に置き、公開鍵を JWKS で出す。KMS のカスタマー管理キーと Secrets Manager は、月額の固定費がかかるので、ここでは使わない。Cognito のユーザープールには月額の固定料金がなく、passkey のログインは Essentials の無料枠で使える（[事実 6-6](knowledge/findings/6-6.md)）。請求の内訳は、作った後に確かめる（[U15](knowledge/unknowns.md)）。
 
@@ -88,10 +90,10 @@ IdP の署名の鍵は、SSM Parameter Store の SecureString（AWS 管理のキ
 
 ![承認の署名から、作業のエージェントがトークンを得てテストを頼み、止まるまでの流れ](figures/work-flow.svg)
 
-- **ワーキングコピー:** 流れの最初のステップ（Lambda）が、読み取りの GitHub App で出発のコミットを clone し、git bundle にする。bundle は、中身のハッシュの名前で S3 に置く。続きの作業では、元の作業の差分も一緒に置く。Box の外のランチャーが bundle を受け取り、セッションストレージの、Box の規則で読み書きを許したディレクトリに展開して、Box に見せる。sample-api では、作業の開始までの増え分は約 3 秒だった（[判断 20](knowledge/decisions/20.md)、[事実 6-5](knowledge/findings/6-5.md)）。
+- **ワーキングコピー:** 流れの最初のステップ（CodeBuild）が、出発のコミットを clone し、git bundle にする。テストのビルドと同じプロジェクトを使い、git を持つ部品を増やさない。非公開のリポジトリを扱うときは、CodeBuild のロールに読み取りの GitHub App の鍵を読ませ、AI の実行ロールには読ませない。bundle は、中身のハッシュの名前で S3 に置く。続きの作業では、元の作業の差分も一緒に置く。Box の外のランチャーが bundle を受け取り、セッションストレージの、Box の規則で読み書きを許したディレクトリに展開して、Box に見せる。sample-api では、作業の開始までの増え分は約 3 秒だった（[判断 20](knowledge/decisions/20.md)、[事実 6-5](knowledge/findings/6-5.md)）。
 - **指示:** エージェントのコードは、作業ディレクトリの設定と CLAUDE.md を Claude Code に読ませない。渡すのは、エージェントのバージョンの指示と、出発のコミットから取り出した CLAUDE.md とスキルだけである（[判断 21](knowledge/decisions/21.md)）。Claude Code は、設定の読み込み元を user だけにし（`--setting-sources user`）、渡す指示をシステムプロンプトに足して（`--append-system-prompt`）起こす。ワーキングコピーは `--add-dir` で見せる。既定の読み込みのままでは、ワーキングコピーのスキルが効いた（[事実 6-4](knowledge/findings/6-4.md)）。
 - **トークン:** Box の外のランチャーが、身元つきの資格情報で JWT-SVID を取り、承認の ID と一緒に IdP に出す（[1 節](#1-ai-の身元はidp-が確かめたトークンで判断する)）。AI（Box の中の Claude Code）は、IdP のトークンを MCP サーバーへの経路でしか使えない。
-- **結果:** AI は、差分と作業の報告を MCP サーバーの「結果を置く」ツールで置く。MCP サーバーは中身のハッシュの名前で S3 に置く。AI はコミットを作らない。コミットは、採用の署名の後に、書き込みの GitHub App で作業の系列のブランチに作る（[判断 12](knowledge/decisions/12.md)）。
+- **結果:** AI は、作業の報告をファイルに書いて終わる。Box の外のランチャーが、ワーキングコピーから差分を作り、報告と一緒に MCP サーバーの「結果を置く」ツールで置く。差分は AI の申告でなく、ワーキングコピーの実際の変更から作る。MCP サーバーは中身のハッシュの名前で S3 に置く。AI はコミットを作らない。コミットは、採用の署名の後に、書き込みの GitHub App で作業の系列のブランチに作る（[判断 12](knowledge/decisions/12.md)）。
 - **打ち切り:** エージェントのコード（Box の外の見張り役）が、Agent SDK の費用の見積もりとターンの回数を読み、計画の上限を超えたら Claude Code を止める。経過の期限は、流れの待ちの期限で判定し、超えたら Runtime のセッションを止める。どちらも AI の申告を使わない（[決まり B](rules.md#b-作業は終了の条件で止まりレビュー待ちになる)）。
 - **中断:** 署名を確かめるサービスが中断の署名を確かめ、流れに止めるよう知らせる。流れは Runtime のセッションを止め、レビュー待ちにする。
 
@@ -108,9 +110,11 @@ IdP の署名の鍵は、SSM Parameter Store の SecureString（AWS 管理のキ
 受け付けた署名は、署名、対象の文書、チェックリストの答えを、中身のハッシュの名前で S3 の Object Lock に置き、索引を DynamoDB に書く（[判断 8](knowledge/decisions/8.md)）。承認を待つ流れのタスクトークンは、署名を確かめるサービスだけが持つ（[判断 19](knowledge/decisions/19.md)）。監査の画面は、表示のたびに、索引から S3 の本体を読み、ハッシュと署名を確かめ直す（[判断 17](knowledge/decisions/17.md)）。ビルドとデプロイの結果は、流れのステップが終わった時点で、同じく S3 に写す。
 
 ## 6. 閉じ込めと、合否の証拠
-エージェントの Box は、プロファイルで外への通信を、推論（`api.anthropic.com`）と MCP サーバーへの経路だけに許す。インスタンスのメタデータ（169.254.169.254、169.254.170.2、fd00:ec2::254）は、規則で拒む（[事実 5-1](knowledge/findings/5-1.md)）。推論のトークンは、AgentCore Identity の API キーとして置き、Box のゲートウェイが箱の外で要求に付ける。AI には代用の文字列だけを見せる（[事実 5-2](knowledge/findings/5-2.md)）。秘密を置く Secrets Manager と、CLI が作る KMS のキーの 2 つが、許した固定費である（[事実 5-3](knowledge/findings/5-3.md)）。
+エージェントの Box は、プロファイルで外への通信を、推論（`api.anthropic.com`）と MCP サーバーへの経路だけに許す。インスタンスのメタデータ（169.254.169.254、169.254.170.2、fd00:ec2::254）は、規則で拒む（[事実 5-1](knowledge/findings/5-1.md)）。推論のトークンは、AgentCore Identity の API キーとして置き、Box のゲートウェイが箱の外で要求に付ける。AI には代用の文字列だけを見せる（[事実 5-2](knowledge/findings/5-2.md)）。秘密を置く Secrets Manager が、唯一の月額の固定費である。CLI はイメージの保管庫のために KMS のキーを作るが、gekko の IaC は CLI を使わず、保管庫を既定の暗号化にするので、キーを作らない（[事実 5-3](knowledge/findings/5-3.md)、[判断 4](knowledge/decisions/4.md)）。
 
-コンテナーの入口は Box の外のランチャーで、Runtime の呼び出しを受け、Box を子のプロセスとして起こす。Box の受け口は 127.0.0.1 に置き、ランチャーが呼び出しを渡す。ランチャーは、AgentCore SDK を読み込む前に Box を起こし、SDK が後で設定する資格情報の口を Box に受け継がせない。Box の中からは、ランチャーの受け口にも資格情報の口にも届かない（[事実 6-1](knowledge/findings/6-1.md)）。Box が止まったら、ランチャーも止まる。ランチャーだけが動き続けると、Runtime は動いているように見えるためである。
+コンテナーの入口は Box の外のランチャーで、Runtime の呼び出しを受け、Box を子のプロセスとして起こす。Box の受け口は 127.0.0.1 に置き、ランチャーが呼び出しを渡す。ランチャーは、AgentCore SDK を読み込む前に Box を起こし、SDK が後で設定する資格情報の口を Box に受け継がせない。Box の中からは、ランチャーの受け口にも資格情報の口にも届かない（[事実 6-1](knowledge/findings/6-1.md)）。Box が止まったら、ランチャーも止まる。ランチャーだけが動き続けると、Runtime は動いているように見えるためである。ランチャーは、箱の中のエージェントが応答するまで、Runtime の死活の問い合わせに答えない。
+
+Box の中で AI が起こせるのは、Box のシェルと、プロファイルのパックで宣言した道具（git）だけである。システムのディレクトリを丸ごと許す設定は、Box が拒む（[事実 7-2](knowledge/findings/7-2.md)）。
 
 AI がテストを頼むと、MCP サーバーが CodeBuild のビルドを始める。ビルドは次の順で走る。
 
@@ -171,11 +175,12 @@ running_version:
 | テストの道具の固定 | 出発のコミットの中身に戻してから走らせる | 道具の変更を目立たせるだけにする | 作業の中の AI の判定が、素通りの結果に頼りうる | 道具を直す作業は、採用とマージの後から効く |
 | AI からのトークンの運び方 | 独自の見出し `x-gekko-token` | `Authorization` の見出し | Box のゲートウェイの経路で外れ、MCP サーバーに届かない（[事実 6-3](knowledge/findings/6-3.md)） | 標準の見出しでないので、MCP サーバーが読む見出しを知る必要がある |
 | JWT-SVID を取る場所 | 同じ Runtime の、Box の外のランチャー | 身元を取る Runtime と、Box の Runtime を分ける | Runtime の間でトークンを渡す経路と、それを守る仕組みが増える | Runtime は CloudFormation で作れず、SDK で作る |
+| bundle を作る部品 | CodeBuild（テストと同じプロジェクト） | Lambda と読み取りの GitHub App | Lambda の標準のランタイムに git がなく、レイヤーかイメージの部品が増える | 起動の待ちが十数秒かかる |
+| 差分を作る場所 | Box の外のランチャー | AI が差分を作り、「結果を置く」に渡す | 差分が AI の申告になり、実際の変更と食い違いうる | ランチャーも gekko のトークンで MCP サーバーを呼ぶ |
 | 通知の経路 | アプリの中だけ | メールで知らせる | 外へ送る経路と部品が増える | 画面を開くまで気づかない |
 
 ## 11. 未決
 - 作業のログが CloudWatch Logs に届くまでの遅れ（[U6](knowledge/unknowns.md)）。
-- 会話の AI の交換で、JWT-SVID を actor にできるか（[U8](knowledge/unknowns.md)）。
 - Cognito の請求の内訳に、固定の行が出ないか（[U15](knowledge/unknowns.md)）。
 
 ## 12. 要件との対応

@@ -1,0 +1,56 @@
+# The deployed AgentCore resources, read from the environment the Runtime sets.
+# Copied from what agentcore build wrote in stage 4a. The runtime profile imports it as @box/agentcore.
+[pack]
+name = "@box/agentcore"
+version = 1
+kind = "support"
+
+# The Box gateway's URL exists only after deploy; the CDK sets it on the Runtime.
+[inputs.gateway.url]
+description = "The runtime's Box gateway URL."
+from = "env:AGENTCORE_GATEWAY_BOX_URL"
+pattern = "https://[a-z0-9][-a-z0-9.]*[.]amazonaws[.]com(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*"
+
+# The Runtime's region, which box signs each Box gateway backend for and passes to the agent. The
+# Runtime sets AWS_REGION.
+[inputs.aws.region]
+description = "The AWS region the runtime runs in."
+from = "env:AWS_REGION"
+pattern = "[a-z]{2}(-[a-z]+)?-(central|north|south|east|west)+-[0-9]+"
+
+# The runtime's own log group and log stream, for the default telemetry target. The runtime ID
+# exists only after deploy, and the Runtime names both in OTEL_EXPORTER_OTLP_LOGS_HEADERS.
+[inputs.runtime.log_group]
+description = "The runtime's own CloudWatch Logs log group."
+from = "env:OTEL_EXPORTER_OTLP_LOGS_HEADERS"
+key = "x-aws-log-group"
+
+[inputs.runtime.log_stream]
+description = "The runtime's own CloudWatch Logs log stream."
+from = "env:OTEL_EXPORTER_OTLP_LOGS_HEADERS"
+key = "x-aws-log-stream"
+
+# The URL an A2A agent card advertises. Outside a box, serve_a2a reads AGENTCORE_RUNTIME_URL itself
+# and otherwise names the contract port; the agent in the box gets the same value through this.
+[inputs.runtime.url]
+description = "The URL an A2A agent card advertises on the Runtime."
+from = "env:AGENTCORE_RUNTIME_URL"
+default = "http://localhost:9000/"
+
+# Where the agent runs, which botocore adds to the user agent of each AWS call. The Runtime sets
+# AWS_EXECUTION_ENV; the default is its value, so the agent gets it also where it is not set.
+[inputs.runtime.execution_env]
+description = "The execution environment that AgentCore Runtime names for the AWS SDKs."
+from = "env:AWS_EXECUTION_ENV"
+default = "AWS_BedrockAgentCore_Runtime"
+
+# The DNS domain of the partition of the Runtime. The Runtime sets AWS_DNS_SUFFIX; the
+# default is the domain of the partition of the build region.
+[inputs.aws.dns_suffix]
+description = "The DNS domain of the AWS partition of the runtime."
+from = "env:AWS_DNS_SUFFIX"
+default = "amazonaws.com"
+
+[agent.env]
+AWS_EXECUTION_ENV = "${{ inputs.runtime.execution_env }}"
+AWS_DNS_SUFFIX = "${{ inputs.aws.dns_suffix }}"

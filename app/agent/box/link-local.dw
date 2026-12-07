@@ -1,0 +1,9 @@
+// 段階 2.7 で確かめた規則（事実 5-1）。aws-metadata-block.dw が拒むのは 169.254.169.254 だけなので、
+// コンテナーの資格情報の口（169.254.170.2）を含むリンクローカルのアドレスを、すべて拒む。
+@id("probe_link_local_v4")
+forbid (principal, action == Box::Action::"net:connect", resource)
+when { context.input has ip4 && context.input.ip4 like "169.254.*" };
+
+@id("probe_link_local_hosts")
+forbid (principal, action == Box::Action::"net:connect", resource)
+when { context.input.host like "169.254.*" };

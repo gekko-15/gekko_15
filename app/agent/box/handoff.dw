@@ -1,0 +1,8 @@
+// 段階 4a で確かめた規則（事実 6-5）。箱の外のランチャーが置いたワーキングコピーを、箱の中で読み書きさせる。
+@id("handoff_read")
+permit (principal, action == Box::Action::"fs:read", resource)
+when { context.input.path == "~/handoff" || context.input.path like "~/handoff/*" };
+
+@id("handoff_write")
+permit (principal, action == Box::Action::"fs:write", resource)
+when { context.input.path == "~/handoff" || context.input.path like "~/handoff/*" };

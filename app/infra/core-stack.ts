@@ -41,6 +41,7 @@ export const PARAMS = {
   idpKey: '/gekko15/idp/signing-key',
   agents: '/gekko15/idp/agents',
   workRuntime: '/gekko15/agents/work/runtime-arn',
+  conversationRuntime: '/gekko15/agents/conversation/runtime-arn',
 };
 export const MCP_AUDIENCE = 'gekko15-mcp';
 export const FLOW_NAMES = { work: 'gekko15-work', adopt: 'gekko15-adopt', merge: 'gekko15-merge', release: 'gekko15-release' };
