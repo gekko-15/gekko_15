@@ -251,8 +251,10 @@ export class CoreStack extends Stack {
     for (const name of Object.keys(FLOW_NAMES)) sigFn.addEnvironment(`${name.toUpperCase()}_FLOW`, flowArn(name));
     const flowArns = Object.keys(FLOW_NAMES).map(flowArn);
     sigFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['states:StartExecution'], resources: flowArns }));
-    // 承認を待つ流れを再開できるのは、署名を確かめるサービスだけ（R-87）
-    sigFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['states:SendTaskSuccess', 'states:SendTaskFailure'], resources: flowArns }));
+    // 承認を待つ流れを再開できるのは、署名を確かめるサービスだけ（R-87）。SendTaskSuccess には絞り込める資源の種類がなく、
+    // 状態機械の ARN を書くと拒まれる（サービスの認可のリファレンスとシミュレーターで確かめた）。資源は * にし、
+    // この操作の権限を持つロールを署名を確かめるサービスだけにすることで守る
+    sigFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['states:SendTaskSuccess', 'states:SendTaskFailure'], resources: ['*'] }));
 
     // --- 経路 ---
     const auth = new HttpJwtAuthorizer('Cognito', cognitoIssuer, { jwtAudience: [client.userPoolClientId] });

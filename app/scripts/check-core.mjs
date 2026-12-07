@@ -42,7 +42,8 @@ for (const [name, headers] of [['トークンなし', {}], ['Authorization だ�
 }
 
 // 3. IAM のシミュレーター
-const roles = Object.fromEntries(aws('cloudformation', 'describe-stack-resources', '--stack-name', 'Gekko15Core').StackResources
+// describe-stack-resources は 100 件までしか返さないので、ページを辿る list-stack-resources を使う
+const roles = Object.fromEntries(aws('cloudformation', 'list-stack-resources', '--stack-name', 'Gekko15Core').StackResourceSummaries
   .filter((r) => r.ResourceType === 'AWS::IAM::Role')
   .map((r) => [r.LogicalResourceId.replace(/(ServiceRole)?[0-9A-F]{8}$/, ''), r.PhysicalResourceId]));
 const account = aws('sts', 'get-caller-identity').Account;
@@ -59,8 +60,9 @@ for (const [res, who] of Object.entries(want)) {
   const can = names.filter((n) => roles[n] && allowed(roles[n], 'ssm:GetParameter', res));
   check(`${res.split('parameter')[1]} を読めるのは ${who.join('、')} だけ`, JSON.stringify(can) === JSON.stringify(who), can);
 }
-const flowArn = `arn:aws:states:${REGION}:${account}:stateMachine:gekko15-work`;
-const resumers = names.filter((n) => roles[n] && allowed(roles[n], 'states:SendTaskSuccess', flowArn));
+// SendTaskSuccess には資源の種類がないので、資源 * で試す。流れの実行のロール（Step Functions）も含めて調べる
+const flowRoles = Object.keys(roles).filter((n) => /FlowRole$/.test(n));
+const resumers = [...names, ...flowRoles].filter((n) => roles[n] && allowed(roles[n], 'states:SendTaskSuccess', '*'));
 check('承認を待つ流れを再開できるのは署名を確かめるサービスだけ', JSON.stringify(resumers) === '["Signature"]', resumers);
 const missing = names.filter((n) => !roles[n]);
 check('確かめるロールがすべて見つかった', missing.length === 0, missing);
