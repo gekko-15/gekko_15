@@ -30,7 +30,8 @@ export const HUMAN_SCOPES: Record<string, readonly string[]> = {
 /** 署名を確かめるサービスが書いた承認の記録のうち、IdP が読む部分。 */
 export interface ApprovalRecord {
   id: string;
-  kind: 'work';
+  /** IdP がトークンを出すのは作業の承認だけ。マージとリリースの承認は、流れの記録として同じ形で置く。 */
+  kind: 'work' | 'merge' | 'release';
   status: 'approved' | 'revoked';
   ticket: string;
   startCommit: string;
