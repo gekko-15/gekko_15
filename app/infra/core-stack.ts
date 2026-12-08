@@ -264,13 +264,19 @@ export class CoreStack extends Stack {
     table.grantReadWriteData(sigFn);
     waits.grantReadWriteData(sigFn);
     records.grantPut(sigFn);
-    // 会話の Lambda。アプリの API が非同期で起こす。起票が重ならないよう、再試行しない
-    const converseFn = fn('Converse', 'functions/converse.ts', 'handler', { CONVERSATION_RUNTIME_PARAM: PARAMS.conversationRuntime }, Duration.minutes(6), true);
-    converseFn.configureAsyncInvoke({ retryAttempts: 0, maxEventAge: Duration.minutes(10) });
-    table.grantReadWriteData(converseFn);
-    converseFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter'], resources: [this.param(PARAMS.conversationRuntime)] }));
+    // チャットの Lambda（関数 URL で応答を流す。判断 27）。人間のトークンはコードで確かめる（lib/cognito-auth.ts）。
+    // 流している間と、その後のまとめの更新の間、動き続ける。再試行は起きない（同期の呼び出し）
+    const chatFn = fn('Chat', 'functions/chat.ts', 'handler', {
+      CONVERSATION_RUNTIME_PARAM: PARAMS.conversationRuntime, COGNITO_ISSUER: cognitoIssuer, PASSKEY_CLIENT_ID: passkeyClient.userPoolClientId, REPO: props.repo,
+    }, Duration.minutes(8), true);
+    table.grantReadWriteData(chatFn);
+    chatFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter'], resources: [this.param(PARAMS.conversationRuntime)] }));
     // 資源の * は、Runtime のエンドポイントの ARN（runtime/<id>/runtime-endpoint/DEFAULT）も含む。サービスは両方で認可する
-    converseFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [`arn:aws:bedrock-agentcore:${region}:${account}:runtime/gekko15_conversation-*`] }));
+    chatFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [`arn:aws:bedrock-agentcore:${region}:${account}:runtime/gekko15_conversation-*`] }));
+    const chatUrl = chatFn.addFunctionUrl({
+      authType: lambda.FunctionUrlAuthType.NONE, invokeMode: lambda.InvokeMode.RESPONSE_STREAM,
+      cors: { allowedOrigins: [appOrigin], allowedMethods: [lambda.HttpMethod.POST], allowedHeaders: ['authorization', 'content-type'], maxAge: Duration.hours(1) },
+    });
 
     // passkey でのログインの 4 つのトリガー。テーブルの passkey の公開鍵と、クライアントの ID のパラメーターを読むだけ
     const loginFn = fn('LoginPasskey', 'functions/login-passkey.ts', 'handler', { RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, CLIENTS_PARAM: PARAMS.loginClients }, Duration.seconds(10));
@@ -280,13 +286,12 @@ export class CoreStack extends Stack {
       pool.addTrigger(op, loginFn);
     }
 
-    const apiFn = fn('AppApi', 'functions/api.ts', 'handler', { ...pipelineEnv, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, PASSKEY_CLIENT_ID: passkeyClient.userPoolClientId, USER_POOL_ID: pool.userPoolId, CONVERSE_FUNCTION: converseFn.functionName });
+    const apiFn = fn('AppApi', 'functions/api.ts', 'handler', { ...pipelineEnv, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, PASSKEY_CLIENT_ID: passkeyClient.userPoolClientId, USER_POOL_ID: pool.userPoolId });
     // 初めの passkey の登録の後に、本人のパスワードを誰も知らない値に変える（R-95。functions/api.ts）
     apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:AdminSetUserPassword'], resources: [pool.userPoolArn] }));
     table.grantReadWriteData(apiFn);
     records.grantRead(apiFn, 'diffs/*');
     records.grantRead(apiFn, 'reports/*');
-    converseFn.grantInvoke(apiFn);
 
     // --- 流れ ---
     // 流れは署名を確かめるサービスに承認を待たせ、サービスは流れを起こす。参照の輪を作らないよう、
@@ -334,7 +339,7 @@ export class CoreStack extends Stack {
       destinationBucket: web,
       sources: [
         s3deploy.Source.asset(path.join(ROOT, 'web')),
-        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, clientId: client.userPoolClientId, passkeyClientId: passkeyClient.userPoolClientId, loginDomain: domain.baseUrl(), region }),
+        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, chatUrl: chatUrl.url, clientId: client.userPoolClientId, passkeyClientId: passkeyClient.userPoolClientId, loginDomain: domain.baseUrl(), region }),
       ],
       distribution: cdn,
       distributionPaths: ['/*'],
@@ -346,6 +351,7 @@ export class CoreStack extends Stack {
     out('ApiUrl', api.apiEndpoint);
     out('IdpIssuer', idpIssuer);
     out('McpUrl', mcpUrl.url);
+    out('ChatUrl', chatUrl.url);
     out('AppOrigin', appOrigin);
     out('WebBucket', web.bucketName);
     out('DistributionId', cdn.distributionId);

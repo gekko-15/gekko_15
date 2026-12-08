@@ -1,7 +1,7 @@
 // 単体の試験の道具。AWS と GitHub を呼ばず、passkey、JWT-SVID、人間のトークンを試験の中で作った鍵で模す。
 import { createHash, generateKeyPairSync, randomBytes, sign as signData, type JsonWebKey } from 'node:crypto';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWTPayload } from 'jose';
-import type { ApprovalRecord, IdpConfig } from '../lib/idp.ts';
+import type { ApprovalRecord, IdpConfig, TicketFacts } from '../lib/idp.ts';
 import type { Assertion } from '../lib/signature.ts';
 
 export const RP_ID = 'gekko.example';
@@ -56,6 +56,13 @@ export const MCP_AUD = 'gekko15-mcp';
 export const COGNITO_CLIENT = 'test-client';
 
 /** IdP の設定と、試験で使う発行元一式を作る。承認の記録は、渡した配列から引く。 */
+/** 場面の確かめに使うチケット（C-1 は alice の下書き、W-1 は alice の提出の前の作業、W-2 は提出済み）。 */
+export const TICKETS: Record<string, TicketFacts> = {
+  'C-1': { type: 'change', state: 'draft', createdBy: 'alice' },
+  'W-1': { type: 'work', state: 'draft', createdBy: 'alice' },
+  'W-2': { type: 'work', state: 'submitted', createdBy: 'alice' },
+};
+
 export async function makeIdp(approvals: ApprovalRecord[] = []) {
   const sts = await makeIssuer('https://sts.example', 'RS256', 'sts-1');
   const cognito = await makeIssuer('https://cognito.example/pool', 'RS256', 'cog-1');
@@ -72,6 +79,7 @@ export async function makeIdp(approvals: ApprovalRecord[] = []) {
       { spiffeId: CONV_AGENT, agent: 'conversation', role: 'conversation' },
     ],
     getApproval: async (id) => approvals.find((a) => a.id === id),
+    getTicket: async (id) => TICKETS[id],
     mcpAudience: MCP_AUD,
   };
   const svid = (sub: string, opts?: { aud?: string; expIn?: number; iss?: string }) => sts.mint({ sub }, { aud: SVID_AUD, ...opts });

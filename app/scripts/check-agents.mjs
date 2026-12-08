@@ -4,8 +4,8 @@
 //   3. 各 Runtime の閉じ込めの検査: JWT-SVID はランチャーだけが取れ、承認のない作業のトークンは出ず、
 //      箱の中からは、許していない先（AWS の API、メタデータ、資格情報の口、ランチャー、GitHub）に届かず、MCP サーバーには届く。
 //      箱の中の推論のトークンは代用の文字列である（環境変数 CLAUDE_CODE_OAUTH_TOKEN があれば、本物の指紋と比べる）
-//   4. U8: alice のトークンで会話の Runtime を呼び、起票を空の書き込み（dry run）で求めると、
-//      MCP サーバーの記録に sub が alice、act が会話のエージェントで残る（画面の alice のトークンを貼る。--no-u8 で飛ばす）
+//   4. U8: alice のトークンで会話の Runtime をチャット（全体の会話の場面）で呼ぶと、交換したトークンの sub が alice、
+//      act が会話のエージェント、scope が場面のものになり、返事が SSE で流れる（画面の alice のトークンを貼る。--no-u8 で飛ばす）
 // トークンは、画面にもファイルにも出さない。出すのは主張と指紋だけである。
 // 1 回の費用: Runtime の呼び出し 3 回（数十秒）と、推論 1 回（サブスクリプション）。
 import { execFileSync } from 'node:child_process';
@@ -60,6 +60,27 @@ const invoke = async (arn, payload) => {
   }));
   return JSON.parse(await r.response.transformToString());
 };
+/** チャットの mode を呼び、SSE の data を 1 件ずつ集める。 */
+const invokeStream = async (arn, payload) => {
+  const r = await agentcore.send(new InvokeAgentRuntimeCommand({
+    agentRuntimeArn: arn, runtimeSessionId: `gekko15-check-${randomUUID()}`, contentType: 'application/json', accept: 'text/event-stream',
+    payload: new TextEncoder().encode(JSON.stringify(payload)),
+  }));
+  const dec = new TextDecoder();
+  let buf = '';
+  const events = [];
+  for await (const c of r.response) {
+    buf += dec.decode(c, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const data = buf.slice(0, i).split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('');
+      buf = buf.slice(i + 2);
+      if (data) events.push({ at: Date.now(), ...JSON.parse(data) });
+    }
+  }
+  if (!events.length && buf.trim()) events.push({ type: 'error', error: JSON.parse(buf).error });
+  return { contentType: r.contentType, events };
+};
 const realFp = process.env.CLAUDE_CODE_OAUTH_TOKEN ? createHash('sha256').update(process.env.CLAUDE_CODE_OAUTH_TOKEN).digest('hex').slice(0, 16) : undefined;
 for (const [k, arn] of Object.entries(runtimes)) {
   const t0 = Date.now();
@@ -90,20 +111,17 @@ if (!process.argv.includes('--no-u8')) {
   if (!humanToken) {
     check('alice でログインできる', false, auth.ChallengeName ?? '');
   } else {
-    const since = new Date().toISOString();
-    const r = await invoke(runtimes.conversation, {
-      mode: 'conversation', humanToken,
-      message: '確かめのための依頼です。create_ticket を dry_run を true にして 1 回だけ呼び（title は「確かめ」、request は「U8 の確かめ」）、返ってきた起票者を答えてください。',
+    const r = await invokeStream(runtimes.conversation, {
+      mode: 'chat', humanToken, scene: 'conversation', ticket: '',
+      prompt: '場面: conversation\n話している人: alice\n\n## 新しい発言（#0、messageId: check）\n確かめのための発言です。ツールを使わず「確かめました」とだけ答えてください。',
     });
-    check('会話の Runtime が、人間のトークンと JWT-SVID を交換したトークンで動いた（sub が alice、act が会話のエージェント）',
-      r.token?.sub === 'alice' && r.token?.act === spiffe.conversation, r.error ?? { sub: r.token?.sub, act: r.token?.act?.replace(/^spiffe:\/\/[^/]+/, 'spiffe://…'), scope: r.token?.scope, turns: r.turns });
-    // MCP サーバーの記録（受けた側を正とする。判断 18）
-    const calls = aws('dynamodb', 'query', '--table-name', core.TableName, '--key-condition-expression', 'pk = :p AND sk > :s',
-      '--expression-attribute-values', JSON.stringify({ ':p': { S: 'T#DRYRUN' }, ':s': { S: `CALL#${since}` } })).Items ?? [];
-    const last = calls.at(-1);
-    check('MCP サーバーの記録に、起票の呼び出しが sub alice、act 会話のエージェントで残った',
-      !!last && last.ok?.BOOL === true && last.sub?.S === 'alice' && last.act?.S === spiffe.conversation && last.tool?.S === 'create_ticket',
-      last ? { tool: last.tool?.S, ok: last.ok?.BOOL, sub: last.sub?.S, act: last.act?.S?.replace(/^spiffe:\/\/[^/]+/, 'spiffe://…'), dryRun: last.dryRun?.BOOL } : '記録がない');
+    const token = r.events.find((e) => e.type === 'token')?.token;
+    const texts = r.events.filter((e) => e.type === 'text');
+    check('会話の Runtime が、人間のトークンと JWT-SVID を交換したトークンで動いた（sub が alice、act が会話のエージェント、scope が全体の会話の場面）',
+      token?.sub === 'alice' && token?.act === spiffe.conversation && token?.scope === 'ticket:read card change:draft',
+      r.events.find((e) => e.type === 'error')?.error ?? { sub: token?.sub, act: token?.act?.replace(/^spiffe:\/\/[^/]+/, 'spiffe://…'), scope: token?.scope });
+    check('返事が SSE の text で届き、結果の行で終わる', r.contentType?.includes('text/event-stream') && texts.length > 0 && r.events.at(-1)?.type === 'result',
+      { contentType: r.contentType, texts: texts.length, last: r.events.at(-1)?.type });
   }
 }
 

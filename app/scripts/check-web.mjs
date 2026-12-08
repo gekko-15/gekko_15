@@ -1,7 +1,7 @@
 // 画面の確かめ（段階 4b-6、計画の 7 節）。中核のスタックをデプロイした後に流す。パスワードは要らない。
 //   1. 配信の URL で、画面のファイルと config.json が取れ、config.json の値がスタックの出力と一致する
-//   2. トークンなしの会話と結果の読み出しを、アプリの API が拒む（401）
-//   3. ブラウザーが画面の origin からアプリの API を呼べる（CORS の事前の問い合わせ）
+//   2. トークンなしの会話と結果の読み出しを、アプリの API が拒む（401）。チャットの関数 URL も、トークンなしを拒む（401）
+//   3. ブラウザーが画面の origin からアプリの API とチャットの関数 URL を呼べる（CORS の事前の問い合わせ）
 //   4. 管理されたログインの入口が、画面の戻り先と PKCE を受け付ける
 //   5. トークンの端点が、画面の origin からのコードの交換を許す（CORS）。外れると、ログインの直後に画面が止まる
 //   6. passkey でのログイン: ユーザープールの API が画面の origin からの呼び出しを許す（CORS）。4 つのトリガーが
@@ -28,15 +28,24 @@ for (const f of ['', 'app.js', 'style.css']) {
   check(`画面の ${f || 'index.html'} が取れる`, r.status === 200, r.status);
 }
 const cfg = await (await fetch(`${origin}/config.json`, { cache: 'no-store' })).json().catch(() => ({}));
-check('config.json の値がスタックの出力と一致する', cfg.apiUrl === out.ApiUrl && cfg.clientId === out.UserPoolClientId && cfg.loginDomain === out.LoginDomain && cfg.passkeyClientId === out.PasskeyClientId && cfg.region === REGION, Object.keys(cfg));
+check('config.json の値がスタックの出力と一致する', cfg.apiUrl === out.ApiUrl && cfg.chatUrl === out.ChatUrl && cfg.clientId === out.UserPoolClientId && cfg.loginDomain === out.LoginDomain && cfg.passkeyClientId === out.PasskeyClientId && cfg.region === REGION, Object.keys(cfg));
 
 // 2. トークンなしの拒否
-for (const [method, path] of [['GET', '/api/conversation'], ['POST', '/api/conversation'], ['GET', '/api/tickets/W-1/result']]) {
+for (const [method, path] of [['GET', '/api/conversation'], ['POST', '/api/conversation/wrong'], ['GET', '/api/tickets/W-1/result']]) {
   const r = await fetch(`${out.ApiUrl}${path}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? '{"message":"x"}' : undefined });
   check(`トークンなしの ${method} ${path} を拒む`, r.status === 401, r.status);
 }
 
-// 3. アプリの API の CORS
+{
+  const r = await fetch(out.ChatUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"topic":"conv","message":"x"}' });
+  check('トークンなしのチャットを、チャットの関数 URL が拒む', r.status === 401, r.status);
+}
+
+// 3. アプリの API とチャットの CORS
+{
+  const r = await fetch(out.ChatUrl, { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'authorization,content-type' } });
+  check('チャットの関数 URL が、画面の origin からの呼び出しを許す', r.headers.get('access-control-allow-origin') === origin, { status: r.status, allow: r.headers.get('access-control-allow-origin') });
+}
 const pre = await fetch(`${out.ApiUrl}/api/me`, { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization' } });
 check('アプリの API が、画面の origin からの呼び出しを許す', pre.headers.get('access-control-allow-origin') === origin, { status: pre.status, allow: pre.headers.get('access-control-allow-origin') });
 

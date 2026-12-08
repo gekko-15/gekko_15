@@ -61,7 +61,8 @@ export interface ChangeContent {
   background: string;
   excerpt: string;
   acceptance: string;
-  trigger: { user: string; messageId: string };
+  /** きっかけの発言。seq は会話の中の通し番号（まとめの根拠に使う）。 */
+  trigger: { user: string; messageId: string; seq?: number };
 }
 
 /** 起票した版。起票の署名の対象は、この版の中身のハッシュである（判断 28）。 */
@@ -94,6 +95,8 @@ export interface WorkTicket extends TicketBase {
   /** changes と checks も中身に入れ、提出の署名の対象にする。plan は、計画の仕事（AI の仕事）が書くまで null である。 */
   content: { changeIds: string[]; changes: ChangeRef[]; series: string; startCommit: string; plan: WorkPlan | null; checks: PlanCheck[] };
   approvalId?: string;
+  /** 会話のカードで束ねたとき、その答えの発言（まとめの「決まったこと」の根拠。署名の対象の外）。 */
+  fromChat?: { topic: string; seq: number };
   bundle?: { key: string; sha256: string; buildId: string };
   result?: { diffKey: string; diffSha256: string; reportKey: string; at: string };
   adoption?: { commit: string; branch: string; buildId: string };
@@ -121,21 +124,6 @@ export interface MergeItem {
   series: string;
   commit: string;
   works: { id: string; title: string; changeIds: string[] }[];
-}
-
-/** 承認者が AI に尋ねた質問と答え（R-53）。チケットの中身の外に置き、署名の対象にしない。 */
-export interface TicketQuestion {
-  ticketId: string;
-  id: string;
-  asker: string;
-  question: string;
-  status: 'pending' | 'done' | 'error';
-  answer?: string;
-  error?: string;
-  /** 答えた AI のトークンの主張（sub は尋ねた人、act は会話のエージェント） */
-  token?: { sub?: string; act?: string; scope?: string };
-  at: string;
-  answeredAt?: string;
 }
 
 export type Ticket = ChangeTicket | WorkTicket | MergeTicket | ReleaseTicket;

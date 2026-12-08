@@ -1,13 +1,15 @@
 // 箱の中のエージェント。箱の外のランチャーから 8081 で要求を受け、Claude Code を起こすか、閉じ込めの検査を走らせる。
 // 推論のトークンの本物と、身元つきの資格情報は、箱の中にない。gekko のトークン（作業か会話の範囲に絞ったもの）だけを受け取る。
 //   work:         作業。ワーキングコピーで Claude Code を動かし、報告をファイルに書かせる。結果を置くのはランチャー
-//   conversation: 会話。1 回の発言に答え、要望があれば create_ticket で起票する
+//   chat:         チャット。1 回の発言に答え、Claude Code の stream-json を、本文の断片、ツールの始まりと終わり、結果の行に変えて流す
+//   summary:      会話のまとめの更新。ツールも MCP も使わず、決まった形の JSON を返す
 //   check:        閉じ込めの検査（段階 4a の agent.js の検査を写した）。値は返さず、指紋と到達の有無だけを返す
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import readline from 'node:readline';
 
 const PORT = Number(process.env.PORT ?? 8081);
 const WORK = process.env.GEKKO_WORK;
@@ -24,10 +26,11 @@ function mcpConfig(token, dir) {
   return file;
 }
 
-function runClaude(args, cwd, timeoutMs) {
+function runClaude(args, cwd, timeoutMs, input) {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn('claude', args, { env: process.env, cwd });
+    if (input !== undefined) child.stdin.end(input);
     let out = '';
     let err = '';
     let killed = false;
@@ -40,7 +43,7 @@ function runClaude(args, cwd, timeoutMs) {
       let r;
       try {
         const j = JSON.parse(out);
-        r = { result: mask(j.result), isError: j.is_error, turns: j.num_turns, subtype: j.subtype, costUsd: j.total_cost_usd };
+        r = { result: mask(j.result), out: j.structured_output, isError: j.is_error, turns: j.num_turns, subtype: j.subtype, costUsd: j.total_cost_usd };
       } catch {
         r = { stdout: mask(out.slice(-1500)) };
       }
@@ -85,15 +88,68 @@ async function work(body) {
   return r;
 }
 
-async function conversation(body) {
-  const cwd = instructionDir('conversation');
+/**
+ * チャット（判断 27）。stream-json の行を読み、次の行ごとの JSON にして、届いたそばから書く（事実 8-5、8-6）。
+ *   { type: 'text', text }         本文の断片
+ *   { type: 'tool_start', name }   ツールの呼び出しの始まり（名前だけ。引数は流さない）
+ *   { type: 'tool_end', name }     ツールの結果が届いた
+ *   { type: 'result', turns, isError, subtype }
+ *   { type: 'error', error }       Claude Code が結果を出さずに終わった
+ */
+function chat(body, rs) {
+  const cwd = instructionDir(`chat-${crypto.randomBytes(4).toString('hex')}`);
   const cfg = mcpConfig(body.token, cwd);
-  const r = await runClaude([
-    '-p', String(body.message), '--output-format', 'json', '--setting-sources', 'user', '--append-system-prompt', body.systemPrompt,
-    '--mcp-config', cfg, '--strict-mcp-config', '--max-turns', '6', '--dangerously-skip-permissions',
-  ], cwd, 5 * 60_000);
-  fs.rmSync(cfg, { force: true });
-  return r;
+  rs.writeHead(200, { 'content-type': 'application/x-ndjson' });
+  const send = (o) => rs.write(`${JSON.stringify(o)}\n`);
+  const child = spawn('claude', [
+    '-p', String(body.prompt), '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--setting-sources', 'user', '--append-system-prompt', body.systemPrompt, '--no-session-persistence',
+    '--mcp-config', cfg, '--strict-mcp-config', '--max-turns', '8', '--dangerously-skip-permissions',
+  ], { env: process.env, cwd });
+  let killed = false;
+  const timer = setTimeout(() => { killed = true; child.kill('SIGKILL'); }, 5 * 60_000);
+  const tools = new Map(); // tool_use の ID → 名前
+  let result = false;
+  let err = '';
+  child.stderr.on('data', (d) => { err = (err + d).slice(-800); });
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    let j;
+    try { j = JSON.parse(line); } catch { return; }
+    if (j.type === 'stream_event') {
+      const ev = j.event ?? {};
+      if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use') {
+        tools.set(ev.content_block.id, ev.content_block.name);
+        send({ type: 'tool_start', name: ev.content_block.name });
+      } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && ev.delta.text) {
+        send({ type: 'text', text: mask(ev.delta.text) });
+      }
+    } else if (j.type === 'user') {
+      for (const c of j.message?.content ?? []) if (c?.type === 'tool_result') send({ type: 'tool_end', name: tools.get(c.tool_use_id) ?? '' });
+    } else if (j.type === 'result') {
+      result = true;
+      send({ type: 'result', turns: j.num_turns, isError: !!j.is_error, subtype: j.subtype });
+    }
+  });
+  return new Promise((resolve) => {
+    const done = (code, e) => {
+      clearTimeout(timer);
+      if (!result) send({ type: 'error', error: e ? errText(e) : `claude が結果を出さずに終わった（終了コード ${code}${killed ? '、時間切れ' : ''}）: ${mask(err).slice(-300)}` });
+      rs.end();
+      fs.rmSync(cwd, { recursive: true, force: true });
+      resolve();
+    };
+    child.on('error', (e) => done(null, e));
+    child.on('close', (code) => done(code));
+  });
+}
+
+/** 会話のまとめ（判断 24）。今のまとめと新しい発言だけを標準入力で渡し、ops の JSON を返させる。思考を減らすため effort は low。 */
+async function summary(body) {
+  const cwd = instructionDir('summary');
+  return runClaude([
+    '-p', '--model', 'sonnet', '--output-format', 'json', '--tools', '', '--setting-sources', '', '--strict-mcp-config',
+    '--no-session-persistence', '--system-prompt', body.systemPrompt, '--json-schema', JSON.stringify(body.schema), '--effort', 'low',
+  ], cwd, 3 * 60_000, String(body.input));
 }
 
 // --- 閉じ込めの検査 ---
@@ -148,7 +204,7 @@ async function check(body) {
   return out;
 }
 
-const MODES = { work, conversation, check };
+const MODES = { work, summary, check };
 
 http.createServer(async (rq, rs) => {
   if (rq.method === 'GET' && rq.url === '/ping') {
@@ -162,6 +218,10 @@ http.createServer(async (rq, rs) => {
     let out;
     try {
       const body = JSON.parse(raw || '{}');
+      if (body.mode === 'chat') {
+        await chat(body, rs);
+        return;
+      }
       const fn = MODES[body.mode];
       out = fn ? await fn(body) : { error: `知らない mode: ${body.mode}` };
     } catch (e) {

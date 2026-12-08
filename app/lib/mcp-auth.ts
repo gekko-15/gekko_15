@@ -6,13 +6,18 @@ import { assertNoInferenceToken } from './secret-guard.ts';
 
 export const TOKEN_HEADER = 'x-gekko-token';
 
-/** ツールごとに要る scope と、作業の承認に結びつくか。 */
+/**
+ * ツールごとに要る scope と、何に結びつくか（R-109）。
+ * boundToApproval: 引数の作業チケットと出発のコミットが、トークンと承認の記録の両方と一致すること。
+ * boundToTicket: 引数のチケットが、トークンの場面のチケット（gekko_origin.ticket）と一致すること。
+ */
 export const TOOLS = {
-  propose_choices: { scope: 'ticket:read', boundToApproval: false, writes: true },
-  create_ticket: { scope: 'ticket:create', boundToApproval: false, writes: true },
-  draft_work: { scope: 'work:draft', boundToApproval: false, writes: true },
-  run_tests: { scope: 'work', boundToApproval: true, writes: false },
-  put_result: { scope: 'work', boundToApproval: true, writes: true },
+  propose_choices: { scope: 'card', boundToApproval: false, boundToTicket: false, writes: true },
+  draft_change: { scope: 'change:draft', boundToApproval: false, boundToTicket: false, writes: true },
+  update_draft: { scope: 'draft:edit', boundToApproval: false, boundToTicket: true, writes: true },
+  update_plan_draft: { scope: 'plan:edit', boundToApproval: false, boundToTicket: true, writes: true },
+  run_tests: { scope: 'work', boundToApproval: true, boundToTicket: false, writes: false },
+  put_result: { scope: 'work', boundToApproval: true, boundToTicket: false, writes: true },
 } as const;
 export type ToolName = keyof typeof TOOLS;
 
@@ -51,6 +56,7 @@ const SPIFFE = /^spiffe:\/\//;
  * - iss が gekko の IdP、aud が MCP サーバーでない（人間のトークンを含む）なら拒む。
  * - AI のエージェントとして発行されていない（sub か act が SPIFFE ID でない）なら拒む。
  * - 作業のツールでは、引数の作業チケットと出発のコミットが、トークンと承認の記録の両方と一致しなければ拒む。
+ * - チケットのチャットのツールでは、引数のチケットがトークンの場面のチケットと違えば拒む。
  * - 書き込むツールでは、推論のトークンの形の文字列を含む引数を拒む。
  */
 export async function authorize(
@@ -83,6 +89,9 @@ export async function authorize(
     if (!approval || approval.status !== 'approved' || approval.ticket !== origin.ticket || approval.startCommit !== origin.start_commit) {
       throw new McpRejected(403, '作業チケットか出発のコミットが、承認したものと違う');
     }
+  }
+  if (tool.boundToTicket && (!origin?.ticket || req.args.ticket !== origin.ticket)) {
+    throw new McpRejected(403, 'チケットが、このチャットのチケットと違う');
   }
   if (tool.writes) {
     try {

@@ -7,7 +7,8 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3
 import type { JsonWebKey } from 'node:crypto';
 import { canonicalJson, sha256Hex } from './hash.ts';
 import type { ApprovalRecord } from './idp.ts';
-import type { AiJob, BuildIndex, Bundle, Choice, JobStatus, Series, SignatureIndex, Ticket, TicketQuestion } from './model.ts';
+import type { AiJob, BuildIndex, Bundle, Choice, JobStatus, Series, SignatureIndex, Ticket } from './model.ts';
+import type { Summary } from './summary.ts';
 
 const env = (name: string) => {
   const v = process.env[name];
@@ -209,18 +210,24 @@ export async function listCalls(ticketId: string): Promise<CallRecord[]> {
   return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...c }) => c as CallRecord);
 }
 
-// --- 会話（人ごと）。発言と返事を 1 件にまとめ、返事が来たら同じ件を書き換える。人間のトークンは置かない ---
-/** 会話のカード（R-1、R-6）。会話の AI が MCP サーバーの propose_choices で発言に付ける。 */
+// --- チャット（判断 27）。話題は全体の会話（conv:<人>）か 1 件のチケット（ticket:<ID>）で、チケットのチャットはチケットの記録の下に置く。
+// 発言と返事を 1 件にまとめ、返事を流し終えたら同じ件を書き換える。人間のトークンは置かない ---
+/** 選択肢のカード（R-1、R-6）。会話の AI が MCP サーバーの propose_choices で発言に付ける。changeIds は束ね方の選択肢（R-5）。 */
 export interface ConversationCard {
   question: string;
-  options: Choice[];
+  options: (Choice & { changeIds?: string[] })[];
 }
 
-export interface ConversationMessage {
+export interface ChatMessage {
+  topic: string;
   id: string;
+  /** 話題の中の通し番号。まとめの行の根拠（R-8）は、この番号で発言を指す。 */
+  seq: number;
   user: string;
+  /** AI に許した場面（scope はトークンの主張に残る）。 */
+  scene: string;
   message: string;
-  /** カードで選んだ答えなら、どのカードの何番めか（R-2）。答えも開発者の発言として残る */
+  /** カードで選んだ答えなら、どのカードの何番めか（R-2）。答えも話している人の発言として残る */
   answerTo?: { messageId: string; card: number; option: number };
   status: 'pending' | 'done' | 'error';
   reply?: string;
@@ -233,25 +240,68 @@ export interface ConversationMessage {
   at: string;
   repliedAt?: string;
 }
+/** 以前の名前。 */
+export type ConversationMessage = ChatMessage;
 
-const msgKey = (user: string, id: string) => ({ pk: `CONV#${user}`, sk: `MSG#${id}` });
+export const convTopic = (user: string) => `conv:${user}`;
+export const ticketTopic = (id: string) => `ticket:${id}`;
+const topicPk = (topic: string) => {
+  const [kind, id] = [topic.slice(0, topic.indexOf(':')), topic.slice(topic.indexOf(':') + 1)];
+  if (kind === 'conv' && id) return `CONV#${id}`;
+  if (kind === 'ticket' && /^[A-Z]-\d+$/.test(id)) return `T#${id}`;
+  throw new Error(`知らない話題: ${topic}`);
+};
+const msgKey = (topic: string, id: string) => ({ pk: topicPk(topic), sk: `MSG#${id}` });
+const lockKey = (topic: string) => ({ pk: topicPk(topic), sk: 'CHAT#LOCK' });
+/** 返事を待つ印が、この時間より古ければ、止まった呼び出しの残りとして上書きを許す（チャットの Lambda の上限より長くする）。 */
+const STALE_LOCK_MS = 20 * 60_000;
 
-export async function putMessage(m: ConversationMessage): Promise<void> {
-  await db().send(new PutCommand({ TableName: T(), Item: { ...msgKey(m.user, m.id), ...m } }));
+/**
+ * 話題で返事を待つ印を取り、次の通し番号を返す。返事を待っている発言がある間は取れない（undefined）。
+ * 1 つの話題では、1 度に 1 つの発言だけが AI に渡る。
+ */
+export async function reserveTurn(topic: string, id: string, now = Date.now()): Promise<number | undefined> {
+  try {
+    const r = await db().send(new UpdateCommand({
+      TableName: T(), Key: lockKey(topic),
+      UpdateExpression: 'SET pending = :id, pendingAt = :now ADD seq :one',
+      ConditionExpression: 'attribute_not_exists(pending) OR pendingAt < :stale',
+      ExpressionAttributeValues: { ':id': id, ':now': now, ':one': 1, ':stale': now - STALE_LOCK_MS },
+      ReturnValues: 'UPDATED_NEW',
+    }));
+    return Number(r.Attributes!.seq);
+  } catch (e) {
+    if ((e as Error).name === 'ConditionalCheckFailedException') return undefined;
+    throw e;
+  }
 }
 
-export async function getMessage(user: string, id: string): Promise<ConversationMessage | undefined> {
-  const r = await db().send(new GetCommand({ TableName: T(), Key: msgKey(user, id), ConsistentRead: true }));
+/** 返事を待つ印を外す（自分の発言の印だけ）。 */
+export async function releaseTurn(topic: string, id: string): Promise<void> {
+  try {
+    await db().send(new UpdateCommand({ TableName: T(), Key: lockKey(topic), UpdateExpression: 'REMOVE pending, pendingAt', ConditionExpression: 'pending = :id', ExpressionAttributeValues: { ':id': id } }));
+  } catch (e) {
+    if ((e as Error).name !== 'ConditionalCheckFailedException') throw e;
+  }
+}
+
+export async function putMessage(m: ChatMessage): Promise<void> {
+  await db().send(new PutCommand({ TableName: T(), Item: { ...msgKey(m.topic, m.id), ...m } }));
+}
+
+export async function getMessage(topic: string, id: string): Promise<ChatMessage | undefined> {
+  if (!id) return undefined;
+  const r = await db().send(new GetCommand({ TableName: T(), Key: msgKey(topic, id), ConsistentRead: true }));
   if (!r.Item) return undefined;
   const { pk: _pk, sk: _sk, ...m } = r.Item;
-  return m as ConversationMessage;
+  return m as ChatMessage;
 }
 
 /** 返事を書く。カード（MCP サーバーが先に足したもの）は消さない。 */
-export async function finishMessage(user: string, id: string, f: Pick<ConversationMessage, 'status'> & Partial<Pick<ConversationMessage, 'reply' | 'error' | 'turns' | 'token' | 'repliedAt'>>): Promise<void> {
+export async function finishMessage(topic: string, id: string, f: Pick<ChatMessage, 'status'> & Partial<Pick<ChatMessage, 'reply' | 'error' | 'turns' | 'token' | 'repliedAt'>>): Promise<void> {
   const entries = Object.entries(f).filter(([, v]) => v !== undefined);
   await db().send(new UpdateCommand({
-    TableName: T(), Key: msgKey(user, id),
+    TableName: T(), Key: msgKey(topic, id),
     UpdateExpression: `SET ${entries.map((_, i) => `#k${i} = :v${i}`).join(', ')}`,
     ExpressionAttributeNames: Object.fromEntries(entries.map(([k], i) => [`#k${i}`, k])),
     ExpressionAttributeValues: Object.fromEntries(entries.map(([, v], i) => [`:v${i}`, v])),
@@ -259,9 +309,9 @@ export async function finishMessage(user: string, id: string, f: Pick<Conversati
 }
 
 /** 返事を待っている発言に、カードを足す。カードの番号を返す。 */
-export async function appendCard(user: string, id: string, card: ConversationCard): Promise<number> {
+export async function appendCard(topic: string, id: string, card: ConversationCard): Promise<number> {
   const r = await db().send(new UpdateCommand({
-    TableName: T(), Key: msgKey(user, id),
+    TableName: T(), Key: msgKey(topic, id),
     UpdateExpression: 'SET cards = list_append(if_not_exists(cards, :empty), :c)',
     ConditionExpression: 'attribute_exists(pk) AND #s = :pending',
     ExpressionAttributeNames: { '#s': 'status' },
@@ -271,24 +321,35 @@ export async function appendCard(user: string, id: string, card: ConversationCar
   return (r.Attributes?.cards as unknown[]).length - 1;
 }
 
-export async function listMessages(user: string, limit = 50): Promise<ConversationMessage[]> {
+/** 話題の発言を、古い順に返す（直近の limit 件）。 */
+export async function listMessages(topic: string, limit = 50): Promise<ChatMessage[]> {
   const r = await db().send(new QueryCommand({
-    TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ExpressionAttributeValues: { ':p': `CONV#${user}`, ':s': 'MSG#' },
-    ScanIndexForward: false, Limit: limit,
+    TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ExpressionAttributeValues: { ':p': topicPk(topic), ':s': 'MSG#' },
+    ScanIndexForward: false, Limit: limit, ConsistentRead: true,
   }));
-  return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...m }) => m as ConversationMessage).reverse();
+  return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...m }) => m as ChatMessage).reverse();
 }
 
-// --- 承認者が AI に尋ねた質問と答え（チケットの下に置く。R-53） ---
-const qaKey = (ticketId: string, id: string) => ({ pk: `T#${ticketId}`, sk: `QA#${id}` });
-
-export async function putQuestion(q: TicketQuestion): Promise<void> {
-  await db().send(new PutCommand({ TableName: T(), Item: { ...qaKey(q.ticketId, q.id), ...q } }));
+// --- 会話のまとめ（判断 24）。人ごとに 1 件。モデルが書く 3 節と、記録から作る 2 節を持つ ---
+export async function getSummary(user: string): Promise<Summary | undefined> {
+  const r = await db().send(new GetCommand({ TableName: T(), Key: { pk: `CONV#${user}`, sk: 'SUMMARY' }, ConsistentRead: true }));
+  if (!r.Item) return undefined;
+  const { pk: _pk, sk: _sk, ...c } = r.Item;
+  return c as Summary;
 }
 
-export async function listQuestions(ticketId: string): Promise<TicketQuestion[]> {
-  const r = await db().send(new QueryCommand({ TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ExpressionAttributeValues: { ':p': `T#${ticketId}`, ':s': 'QA#' }, ConsistentRead: true }));
-  return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...q }) => q as TicketQuestion);
+/** まとめを書く。version が変わっていたら（ほかの更新が先に書いた）書かずに false を返す。 */
+export async function putSummary(user: string, c: Summary, expectVersion: number): Promise<boolean> {
+  try {
+    await db().send(new PutCommand({
+      TableName: T(), Item: { pk: `CONV#${user}`, sk: 'SUMMARY', ...c, version: expectVersion + 1 },
+      ConditionExpression: 'attribute_not_exists(pk) OR version = :v', ExpressionAttributeValues: { ':v': expectVersion },
+    }));
+    return true;
+  } catch (e) {
+    if ((e as Error).name === 'ConditionalCheckFailedException') return false;
+    throw e;
+  }
 }
 
 // --- AI の仕事（判断 25）。仕事の ID を種類、対象、きっかけから作り、条件つきの書き込みで 1 度だけ積む ---

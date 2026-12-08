@@ -12,20 +12,38 @@ export interface AgentRegistration {
   role: AgentRole;
 }
 
-/** ロールごとに出す scope。作業は、承認した作業チケットの中でだけ使う。 */
+/** チャットの場面（判断 27、R-109）。場面は、チャットの Lambda が話題とチケットと役から決め、IdP が記録で確かめ直す。 */
+export type Scene = 'conversation' | 'draft' | 'plan' | 'ask';
+
+/** 場面ごとに AI に許す操作。書き込みのツールは、MCP サーバーがこの scope で絞る。 */
+export const SCENE_SCOPES: Record<Scene, readonly string[]> = {
+  conversation: ['ticket:read', 'card', 'change:draft'], // 課題を話す: カードを出す、変更チケットの下書きを作る
+  draft: ['ticket:read', 'card', 'draft:edit'], // 変更チケットの下書きを詰める: 下書きを書き直す。起票はできない
+  plan: ['ticket:read', 'card', 'plan:edit'], // 作業チケットの計画を詰める: 提出の前の計画を書き直す
+  ask: ['ticket:read'], // チケットについて尋ねる（承認者など）: 書き換えられない
+};
+
+/** ロールごとに出す scope。作業は、承認した作業チケットの中でだけ使う。会話は、場面の scope のどれか。 */
 export const ROLE_SCOPES: Record<AgentRole, readonly string[]> = {
   work: ['work'],
-  conversation: ['ticket:read', 'ticket:create', 'work:draft'],
+  conversation: [...new Set(Object.values(SCENE_SCOPES).flat())],
   report: ['report:write'],
 };
 
-/** 人間の役（Cognito のグループ）ごとの権限。会話の AI は、この権限とロールの重なる部分で動く。 */
+/** 人間の役（Cognito のグループ）ごとの権限。会話の AI は、この権限と場面とロールの重なる部分で動く。 */
 export const HUMAN_SCOPES: Record<string, readonly string[]> = {
-  developer: ['ticket:read', 'ticket:create', 'ticket:withdraw', 'work:draft'],
+  developer: ['ticket:read', 'card', 'change:draft', 'draft:edit', 'plan:edit'],
   approver: ['ticket:read'],
-  librarian: ['ticket:read', 'ticket:create'],
+  librarian: ['ticket:read', 'card'],
   auditor: ['ticket:read'],
 };
+
+/** IdP が場面を確かめるのに読む、チケットの部分。 */
+export interface TicketFacts {
+  type: 'change' | 'work' | 'merge' | 'release';
+  state: string;
+  createdBy: string;
+}
 
 /** 署名を確かめるサービスが書いた承認の記録のうち、IdP が読む部分。 */
 export interface ApprovalRecord {
@@ -41,6 +59,8 @@ export interface ApprovalRecord {
 
 export interface GekkoOrigin {
   user: string;
+  /** チャットの場面と、チケットのチャットならそのチケット。MCP サーバーは、書き込みの対象をこれと突き合わせる。 */
+  scene?: Scene;
   approval?: string;
   ticket?: string;
   start_commit?: string;
@@ -62,6 +82,8 @@ export interface IdpConfig {
   human: { jwks: JWTVerifyGetKey; issuer: string; clientId: string };
   registry: readonly AgentRegistration[];
   getApproval(id: string): Promise<ApprovalRecord | undefined>;
+  /** チャットの場面を確かめるのに、チケットの記録を読む。 */
+  getTicket(id: string): Promise<TicketFacts | undefined>;
   /** MCP サーバーのオーディエンス。エージェントに出すトークンの宛先。 */
   mcpAudience: string;
   ttlSeconds?: number;
@@ -127,23 +149,45 @@ export async function issueWorkToken(cfg: IdpConfig, input: { svid: string; appr
   );
 }
 
+/** 場面とチケットの組が、話している人に許されるかを記録で確かめる。 */
+async function checkScene(cfg: IdpConfig, user: string, scene: string, ticket: string | undefined): Promise<Scene> {
+  if (!(scene in SCENE_SCOPES)) throw new IdpRejected(`知らない場面: ${scene}`);
+  const s = scene as Scene;
+  if (s === 'conversation') {
+    if (ticket) throw new IdpRejected('全体の会話の場面に、チケットは付かない');
+    return s;
+  }
+  if (!ticket) throw new IdpRejected(`場面 ${s} には、チケットが要る`);
+  const t = await cfg.getTicket(ticket);
+  if (!t) throw new IdpRejected(`チケット ${ticket} がない`);
+  if (s === 'draft' && !(t.type === 'change' && t.createdBy === user && (t.state === 'draft' || t.state === 'open'))) {
+    throw new IdpRejected('下書きを詰める場面は、自分の変更チケットだけ');
+  }
+  if (s === 'plan' && !(t.type === 'work' && t.createdBy === user && t.state === 'draft')) {
+    throw new IdpRejected('計画を詰める場面は、自分の提出の前の作業チケットだけ');
+  }
+  return s;
+}
+
 /**
  * 会話の AI のトークンの交換（RFC 8693）。人間のトークンを subject、JWT-SVID を actor にし、
- * sub が人間、act がエージェント、scope が人間の権限とロールの重なる部分のトークンを出す（R-76、U8）。
+ * sub が人間、act がエージェント、scope が「人間の権限 ∩ 場面 ∩ ロール」のトークンを出す（R-76、R-109、U8）。
  */
-export async function exchangeConversation(cfg: IdpConfig, input: { subjectToken: string; actorToken: string }): Promise<string> {
+export async function exchangeConversation(cfg: IdpConfig, input: { subjectToken: string; actorToken: string; scene: string; ticket?: string }): Promise<string> {
   const human = await verifyOrReject<JWTPayload & { token_use?: string; client_id?: string; 'cognito:groups'?: string[]; username?: string }>(
     input.subjectToken, cfg.human.jwks, { issuer: cfg.human.issuer }, '人間のトークン',
   );
   if (human.token_use !== 'access' || human.client_id !== cfg.human.clientId) throw new IdpRejected('人間のアクセストークンでない');
   const agent = await verifySvid(cfg, input.actorToken);
   if (agent.role !== 'conversation') throw new IdpRejected('会話のロールのエージェントでない');
+  const user = human.username ?? human.sub!;
+  const scene = await checkScene(cfg, user, input.scene, input.ticket || undefined);
 
   const granted = new Set((human['cognito:groups'] ?? []).flatMap((g) => HUMAN_SCOPES[g] ?? []));
-  const scope = ROLE_SCOPES.conversation.filter((s) => granted.has(s));
-  if (!scope.length) throw new IdpRejected('人間の権限とエージェントのロールに重なる部分がない');
-  const user = human.username ?? human.sub!;
-  return sign(cfg, { sub: user, act: { sub: agent.spiffeId }, scope: scope.join(' '), gekko_origin: { user } }, cfg.mcpAudience);
+  const scope = SCENE_SCOPES[scene].filter((s) => granted.has(s) && ROLE_SCOPES.conversation.includes(s));
+  if (!scope.length) throw new IdpRejected('人間の権限と場面とエージェントのロールに重なる部分がない');
+  const origin: GekkoOrigin = { user, scene, ...(input.ticket ? { ticket: input.ticket } : {}) };
+  return sign(cfg, { sub: user, act: { sub: agent.spiffeId }, scope: scope.join(' '), gekko_origin: origin }, cfg.mcpAudience);
 }
 
 /**

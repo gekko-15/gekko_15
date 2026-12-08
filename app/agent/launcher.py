@@ -6,8 +6,10 @@
 3. 呼び出しの mode で分ける。Runtime のロール（GEKKO_AGENT_ROLE）と合わない mode は受けない。
    - work:         bundle からワーキングコピーを箱の外で作り、作業を裏で始めて、すぐ返す。
                    AI が終わったら、差分を箱の外で取り、MCP サーバーの put_result で結果を置く（事実 6-5）。
-   - conversation: 人間のトークン（Cognito）と JWT-SVID を IdP で交換し（sub が人間、act がエージェント）、1 回の発言に答える。
+   - chat:         人間のトークン（Cognito）と JWT-SVID と場面を IdP で交換し（sub が人間、act がエージェント、scope は場面で絞る）、
+                   1 回の発言に答える。箱の中の返事の断片を、generator で 1 件ずつ返し、SDK が SSE で流す（判断 27、事実 8-6）。
                    人間のトークンは、ここで止め、箱の中に入れない。
+   - summary:      会話のまとめの更新（判断 24）。ツールも MCP も使わず、トークンも交換しない。
    - check:        閉じ込めの検査。承認のない作業のトークンを IdP が拒むことも確かめる。
 トークンの値はログにも返り値にも出さない。出すのは主張（sub、act、scope）だけである。
 """
@@ -228,16 +230,59 @@ def start_work(p):
     return {"accepted": True, "ticket": p["ticketId"], "startCommit": p["startCommit"], "token": summary}
 
 
-# --- 会話 ---
-def converse(p):
-    human = p.get("humanToken", "")
-    token = idp_token({
+# --- チャット ---
+def stream_box(body, timeout=330):
+    """箱の中のエージェントの行ごとの JSON を、届いたそばから返す（溜めない。事実 8-6）。"""
+    req = urllib.request.Request(BOX_URL, data=json.dumps(body).encode(), headers={"content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        while True:
+            line = res.readline()
+            if not line:
+                return
+            if line.strip():
+                yield json.loads(line)
+
+
+def chat_instructions(scene):
+    """会話の指示のうち、共通の部分と、その場面の節だけを渡す。節は「## 場面: <名前>」で始まる。"""
+    text = instructions("conversation")
+    parts = text.split("\n## 場面: ")
+    common, scenes = parts[0], {p.split("\n", 1)[0].strip(): "## 場面: " + p for p in parts[1:]}
+    if scene not in scenes:
+        raise ValueError(f"場面 {scene} の指示がない")
+    return common.rstrip() + "\n\n" + scenes[scene]
+
+
+def chat(p):
+    scene = str(p.get("scene", ""))
+    form = {
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-        "subject_token": human, "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "subject_token": p.get("humanToken", ""), "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
         "actor_token": svid(), "actor_token_type": "urn:ietf:params:oauth:token-type:jwt",
-    })
-    r = call_box({"mode": "conversation", "message": str(p.get("message", "")), "token": token, "systemPrompt": instructions("conversation")}, timeout=330)
-    return {"reply": r.get("result") or r.get("stdout") or r.get("error"), "turns": r.get("turns"), "isError": r.get("isError"), "token": token_summary(token)}
+        "gekko_scene": scene,
+    }
+    if p.get("ticket"):
+        form["gekko_ticket"] = str(p["ticket"])
+    token = idp_token(form)  # 拒まれたら、流さずに error を返す
+    system = chat_instructions(scene)
+    summary = token_summary(token)
+
+    def gen():
+        yield {"type": "token", "token": {k: summary.get(k) for k in ("sub", "act", "scope")}}
+        try:
+            for item in stream_box({"mode": "chat", "prompt": str(p.get("prompt", "")), "token": token, "systemPrompt": system}):
+                yield item
+        except Exception as e:  # noqa: BLE001
+            log("チャットの途中で失敗した", error=f"{type(e).__name__}: {str(e)[:300]}")
+            yield {"type": "error", "error": f"{type(e).__name__}: {str(e)[:300]}"}
+    return gen()
+
+
+def summarize(p):
+    r = call_box({"mode": "summary", "input": str(p.get("input", "")), "schema": p.get("schema"), "systemPrompt": instructions("summary")}, timeout=240)
+    if r.get("error") or r.get("isError") or r.get("out") is None:
+        return {"error": r.get("error") or r.get("subtype") or r.get("stdout") or "まとめの出力がない"}
+    return {"out": r["out"], "seconds": r.get("seconds")}
 
 
 # --- 閉じ込めの検査 ---
@@ -264,14 +309,16 @@ def check(p):
 @app.entrypoint
 def handler(payload, context):
     mode = payload.get("mode")
-    allowed = {"work": {"work", "check"}, "conversation": {"conversation", "check"}}.get(ROLE, set())
+    allowed = {"work": {"work", "check"}, "conversation": {"chat", "summary", "check"}}.get(ROLE, set())
     if mode not in allowed:
         return {"error": f"この Runtime（{ROLE}）は mode {mode} を受けない"}
     try:
         if mode == "work":
             return start_work(payload)
-        if mode == "conversation":
-            return converse(payload)
+        if mode == "chat":
+            return chat(payload)
+        if mode == "summary":
+            return summarize(payload)
         return check(payload)
     except IdpError as e:
         log("IdP が拒んだ", mode=mode, reason=str(e))

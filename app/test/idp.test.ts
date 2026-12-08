@@ -53,36 +53,60 @@ test('会話のエージェントの JWT-SVID では、作業のトークンを�
   await rejects(issueWorkToken(t.cfg, { svid: await t.svid(CONV_AGENT), approvalId: APPROVED.id }), /作業のロール/);
 });
 
-test('会話の交換で、sub が人間、act がエージェント、scope が重なる部分になる（R-76、U8）', async () => {
+test('会話の交換で、sub が人間、act がエージェント、scope が人の役と場面の重なる部分になる（R-76、R-109、U8）', async () => {
   const t = await makeIdp();
-  const token = await exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer']), actorToken: await t.svid(CONV_AGENT) });
+  const token = await exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer']), actorToken: await t.svid(CONV_AGENT), scene: 'conversation' });
   const c = decodeJwt(token) as GekkoClaims;
   assert.equal(c.sub, 'alice');
   assert.deepEqual(c.act, { sub: CONV_AGENT });
-  assert.equal(c.scope, 'ticket:read ticket:create work:draft');
-  assert.deepEqual(c.gekko_origin, { user: 'alice' });
+  assert.equal(c.scope, 'ticket:read card change:draft');
+  assert.deepEqual(c.gekko_origin, { user: 'alice', scene: 'conversation' });
 
-  // 承認者の役には起票の権限がないので、重なる部分は読むことだけになる
-  const bob = decodeJwt(await exchangeConversation(t.cfg, { subjectToken: await t.human('bob', ['approver']), actorToken: await t.svid(CONV_AGENT) })) as GekkoClaims;
+  const draft = decodeJwt(await exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer']), actorToken: await t.svid(CONV_AGENT), scene: 'draft', ticket: 'C-1' })) as GekkoClaims;
+  assert.equal(draft.scope, 'ticket:read card draft:edit');
+  assert.deepEqual(draft.gekko_origin, { user: 'alice', scene: 'draft', ticket: 'C-1' });
+  const plan = decodeJwt(await exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer']), actorToken: await t.svid(CONV_AGENT), scene: 'plan', ticket: 'W-1' })) as GekkoClaims;
+  assert.equal(plan.scope, 'ticket:read card plan:edit');
+
+  // 承認者が尋ねる場面では、読むことだけになる
+  const bob = decodeJwt(await exchangeConversation(t.cfg, { subjectToken: await t.human('bob', ['approver']), actorToken: await t.svid(CONV_AGENT), scene: 'ask', ticket: 'W-1' })) as GekkoClaims;
   assert.equal(bob.scope, 'ticket:read');
+  assert.deepEqual(bob.gekko_origin, { user: 'bob', scene: 'ask', ticket: 'W-1' });
+});
+
+test('場面を記録で確かめ、他人のチケットや提出後の計画を書く場面のトークンは出さない（R-109）', async () => {
+  const t = await makeIdp();
+  const svid = () => t.svid(CONV_AGENT);
+  const bob = await t.human('bob', ['developer', 'approver']);
+  const alice = await t.human('alice', ['developer']);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: bob, actorToken: await svid(), scene: 'plan', ticket: 'W-1' }), /自分の提出の前の作業チケット/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: bob, actorToken: await svid(), scene: 'draft', ticket: 'C-1' }), /自分の変更チケット/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: await svid(), scene: 'plan', ticket: 'W-2' }), /提出の前/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: await svid(), scene: 'plan' }), /チケットが要る/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: await svid(), scene: 'conversation', ticket: 'C-1' }), /チケットは付かない/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: await svid(), scene: 'admin' }), /知らない場面/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: await svid(), scene: 'ask', ticket: 'W-9' }), /ない/);
+  // 監査者の役だけの人には、全体の会話の場面でも、読むことだけを出す
+  const carol = decodeJwt(await exchangeConversation(t.cfg, { subjectToken: await t.human('carol', ['auditor']), actorToken: await svid(), scene: 'conversation' })) as GekkoClaims;
+  assert.equal(carol.scope, 'ticket:read');
 });
 
 test('会話の交換で、actor が JWT-SVID でないか、subject がアクセストークンでなければ拒む', async () => {
   const t = await makeIdp();
   const alice = await t.human('alice', ['developer']);
-  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: alice }));
-  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: await t.svid(WORK_AGENT) }), /会話のロール/);
-  await rejects(exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer'], { token_use: 'id' }), actorToken: await t.svid(CONV_AGENT) }), /アクセストークン/);
-  await rejects(exchangeConversation(t.cfg, { subjectToken: await t.human('eve', []), actorToken: await t.svid(CONV_AGENT) }), /重なる部分/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: alice, scene: 'conversation' }));
+  await rejects(exchangeConversation(t.cfg, { subjectToken: alice, actorToken: await t.svid(WORK_AGENT), scene: 'conversation' }), /会話のロール/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer'], { token_use: 'id' }), actorToken: await t.svid(CONV_AGENT), scene: 'conversation' }), /アクセストークン/);
+  await rejects(exchangeConversation(t.cfg, { subjectToken: await t.human('eve', []), actorToken: await t.svid(CONV_AGENT), scene: 'conversation' }), /重なる部分/);
 });
 
 test('先のサービス宛ての交換で、aud が変わり、範囲が狭まり、gekko_origin が変わらない（R-77）', async () => {
   const t = await makeIdp();
-  const conv = await exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer']), actorToken: await t.svid(CONV_AGENT) });
-  const down = decodeJwt(await exchangeDownstream(t.cfg, { subjectToken: conv, audience: 'gekko15-tickets', scope: ['ticket:create'] })) as GekkoClaims;
+  const conv = await exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer']), actorToken: await t.svid(CONV_AGENT), scene: 'conversation' });
+  const down = decodeJwt(await exchangeDownstream(t.cfg, { subjectToken: conv, audience: 'gekko15-tickets', scope: ['change:draft'] })) as GekkoClaims;
   const before = decodeJwt(conv) as GekkoClaims;
   assert.equal(down.aud, 'gekko15-tickets');
-  assert.equal(down.scope, 'ticket:create');
+  assert.equal(down.scope, 'change:draft');
   assert.equal(down.sub, before.sub);
   assert.deepEqual(down.act, before.act);
   assert.deepEqual(down.gekko_origin, before.gekko_origin);
@@ -91,7 +115,7 @@ test('先のサービス宛ての交換で、aud が変わり、範囲が狭ま�
 test('先のサービス宛ての交換で、範囲を広げる要求と、ほかの発行元のトークンを拒む', async () => {
   const t = await makeIdp([APPROVED]);
   const work = await issueWorkToken(t.cfg, { svid: await t.svid(WORK_AGENT), approvalId: APPROVED.id });
-  await rejects(exchangeDownstream(t.cfg, { subjectToken: work, audience: 'gekko15-build', scope: ['work', 'ticket:create'] }), /広い範囲/);
+  await rejects(exchangeDownstream(t.cfg, { subjectToken: work, audience: 'gekko15-build', scope: ['work', 'change:draft'] }), /広い範囲/);
   const forged = await new SignJWT({ sub: WORK_AGENT, scope: 'work', gekko_origin: { user: 'x' } })
     .setProtectedHeader({ alg: 'ES256', kid: 'gekko-1' }).setIssuer(t.cfg.issuer).setAudience(MCP_AUD).setExpirationTime('5m')
     .sign((await makeIssuer('x', 'ES256', 'gekko-1')).privateKey);
