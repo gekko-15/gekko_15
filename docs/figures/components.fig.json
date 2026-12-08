@@ -1,0 +1,299 @@
+{
+  "kind": "grid",
+  "title": "gekko の部品と、呼び出しの向き（構成図）",
+  "desc": "人の操作は、画面からアプリの API、チャットの Lambda、署名を確かめるサービスにだけ入る。AI のエージェントを起こすのは、流れ（作業）、チャットの Lambda（人とのチャット）、仕事の Lambda（AI の仕事）の 3 つだけである。チャットは同期で呼んで返事を画面へ流し、作業と AI の仕事は非同期に起こす。束ね方の案の仕事は、定期の実行も積む。エージェントは Box のゲートウェイを通して、推論と MCP サーバーにだけ出る。",
+  "nodes": [
+    {
+      "id": "people",
+      "row": 0,
+      "col": 1,
+      "shape": "actor",
+      "lines": [
+        "開発者、承認者",
+        "passkey で署名する"
+      ]
+    },
+    {
+      "id": "web",
+      "row": 1,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "画面",
+        "CloudFront、S3"
+      ]
+    },
+    {
+      "id": "login",
+      "row": 1,
+      "col": 0,
+      "cls": "k1",
+      "lines": [
+        "人のログイン",
+        "Cognito とトリガー"
+      ]
+    },
+    {
+      "id": "api",
+      "row": 2,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "アプリの API",
+        "HTTP API、Lambda"
+      ]
+    },
+    {
+      "id": "sig",
+      "row": 2,
+      "col": 3,
+      "cls": "k1",
+      "lines": [
+        "署名の確かめ",
+        "Lambda"
+      ]
+    },
+    {
+      "id": "jobs",
+      "row": 3,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "仕事の Lambda",
+        "非同期で起こす"
+      ]
+    },
+    {
+      "id": "rec",
+      "row": 2,
+      "col": 0,
+      "shape": "store",
+      "lines": [
+        "記録",
+        "DynamoDB",
+        "S3 Object Lock"
+      ]
+    },
+    {
+      "id": "sfn",
+      "row": 4,
+      "col": 3,
+      "cls": "k1",
+      "lines": [
+        "流れ",
+        "Step Functions"
+      ]
+    },
+    {
+      "id": "agent",
+      "row": 4,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "エージェント",
+        "会話、作業、報告",
+        "Runtime と Box"
+      ]
+    },
+    {
+      "id": "idp",
+      "row": 5,
+      "col": 0,
+      "cls": "k1",
+      "lines": [
+        "IdP",
+        "HTTP API、Lambda"
+      ]
+    },
+    {
+      "id": "gw",
+      "row": 5,
+      "col": 1,
+      "cls": "k1",
+      "lines": [
+        "Box のゲートウェイ",
+        "AgentCore Gateway"
+      ]
+    },
+    {
+      "id": "mcp",
+      "row": 5,
+      "col": 2,
+      "cls": "k1",
+      "lines": [
+        "MCP サーバー",
+        "Lambda の関数 URL"
+      ]
+    },
+    {
+      "id": "llm",
+      "row": 6,
+      "col": 1,
+      "lines": [
+        "推論",
+        "claude.ai"
+      ]
+    },
+    {
+      "id": "cb",
+      "row": 5,
+      "col": 3,
+      "cls": "k1",
+      "lines": [
+        "CodeBuild",
+        "テスト、デプロイ"
+      ]
+    },
+    {
+      "id": "gh",
+      "row": 6,
+      "col": 3,
+      "lines": [
+        "対象のリポジトリとアプリ",
+        "GitHub、AWS"
+      ]
+    },
+    {
+      "id": "sched",
+      "row": 3,
+      "col": 0,
+      "cls": "k1",
+      "lines": [
+        "定期の実行",
+        "EventBridge Scheduler"
+      ]
+    },
+    {
+      "id": "chat",
+      "row": 2,
+      "col": 2,
+      "cls": "k1",
+      "lines": [
+        "チャットの Lambda",
+        "関数 URL、返事を流す"
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "label": "gekko（持ち主のデプロイでだけ変わる）",
+      "nodes": [
+        "web",
+        "login",
+        "api",
+        "sig",
+        "jobs",
+        "rec",
+        "sfn",
+        "agent",
+        "idp",
+        "gw",
+        "mcp",
+        "cb",
+        "sched",
+        "chat"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "people",
+      "to": "web",
+      "label": "操作する"
+    },
+    {
+      "from": "web",
+      "to": "login",
+      "label": "ログイン"
+    },
+    {
+      "from": "web",
+      "to": "api",
+      "label": "操作、取りに行く"
+    },
+    {
+      "from": "web",
+      "to": "chat",
+      "label": "発言、返事を流す"
+    },
+    {
+      "from": "web",
+      "to": "sig",
+      "label": "署名を渡す"
+    },
+    {
+      "from": "api",
+      "to": "rec",
+      "label": "読み書き"
+    },
+    {
+      "from": "api",
+      "to": "jobs",
+      "label": "仕事を積む",
+      "dotted": true
+    },
+    {
+      "from": "sig",
+      "to": "sfn",
+      "label": "再開する"
+    },
+    {
+      "from": "jobs",
+      "to": "agent",
+      "label": "仕事"
+    },
+    {
+      "from": "sfn",
+      "to": "agent",
+      "label": "作業を起こす",
+      "dotted": true
+    },
+    {
+      "from": "agent",
+      "to": "idp",
+      "label": "トークンを得る"
+    },
+    {
+      "from": "agent",
+      "to": "gw",
+      "label": "外へ出る"
+    },
+    {
+      "from": "gw",
+      "to": "llm",
+      "label": "推論する"
+    },
+    {
+      "from": "gw",
+      "to": "mcp",
+      "label": "ツールを呼ぶ"
+    },
+    {
+      "from": "mcp",
+      "to": "cb",
+      "label": "テストを頼む"
+    },
+    {
+      "from": "sfn",
+      "to": "cb",
+      "label": "ビルドを起こす"
+    },
+    {
+      "from": "cb",
+      "to": "gh",
+      "label": "clone、マージ、デプロイ"
+    },
+    {
+      "from": "sched",
+      "to": "jobs",
+      "label": "仕事を積む",
+      "dotted": true
+    },
+    {
+      "from": "chat",
+      "to": "agent",
+      "label": "チャット"
+    }
+  ],
+  "note": "実線は同期の呼び出し、点線は非同期の起動。流れからも仕事を積む（線は省いた）。記録への線は、アプリの API のものだけを描いた。"
+}

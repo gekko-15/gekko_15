@@ -1,0 +1,132 @@
+{
+  "kind": "sequence",
+  "title": "AI の仕事の流れ（計画の下書きの例）",
+  "desc": "開発者が束ね方を決める（案の採用、一覧で選ぶ、会話のカード）と、アプリの API が作業チケットの下書きを作り、計画の仕事を 1 度だけ積んで、仕事の Lambda を非同期で起こす。報告のエージェントは、仕事の ID で IdP からシステムとしてのトークンを得て、仕事の対象にだけ計画を書く。画面は取りに行く。",
+  "participants": [
+    {
+      "id": "dev",
+      "name": "開発者",
+      "sub": "画面"
+    },
+    {
+      "id": "api",
+      "name": "アプリの API",
+      "cls": "k1"
+    },
+    {
+      "id": "lam",
+      "name": "仕事の Lambda",
+      "cls": "k1"
+    },
+    {
+      "id": "rt",
+      "name": "報告の Runtime",
+      "sub": "ランチャーと Box",
+      "cls": "k1"
+    },
+    {
+      "id": "idp",
+      "name": "IdP",
+      "cls": "k1"
+    },
+    {
+      "id": "mcp",
+      "name": "MCP サーバー",
+      "cls": "k1"
+    }
+  ],
+  "items": [
+    {
+      "from": "dev",
+      "to": "api",
+      "label": "束ね方を決める"
+    },
+    {
+      "from": "api",
+      "to": "api",
+      "label": "下書きと仕事を作る",
+      "type": "self"
+    },
+    {
+      "from": "api",
+      "to": "lam",
+      "label": "起こす（非同期）"
+    },
+    {
+      "from": "api",
+      "to": "dev",
+      "label": "受け付けた",
+      "type": "return"
+    },
+    {
+      "from": "lam",
+      "to": "rt",
+      "label": "仕事の ID"
+    },
+    {
+      "from": "rt",
+      "to": "idp",
+      "label": "JWT-SVID と仕事の ID"
+    },
+    {
+      "from": "idp",
+      "to": "rt",
+      "label": "システムのトークン",
+      "type": "return"
+    },
+    {
+      "note": {
+        "over": [
+          "rt",
+          "idp"
+        ],
+        "text": "依頼した人は gekko_origin に入る"
+      }
+    },
+    {
+      "from": "rt",
+      "to": "mcp",
+      "label": "計画を書く"
+    },
+    {
+      "note": {
+        "over": [
+          "mcp"
+        ],
+        "text": "仕事の対象かを確かめる"
+      }
+    },
+    {
+      "from": "rt",
+      "to": "lam",
+      "label": "終わった",
+      "type": "return"
+    },
+    {
+      "from": "lam",
+      "to": "lam",
+      "label": "仕事を済んだにする",
+      "type": "self"
+    },
+    {
+      "note": {
+        "over": [
+          "lam",
+          "rt"
+        ],
+        "text": "期限を過ぎたら、セッションを止めて失敗にする"
+      }
+    },
+    {
+      "from": "dev",
+      "to": "api",
+      "label": "最新にする"
+    },
+    {
+      "from": "api",
+      "to": "dev",
+      "label": "計画の下書き",
+      "type": "return"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "kind": "sequence",
+  "title": "チャットの 1 往復",
+  "desc": "画面がチャットの Lambda の関数 URL に、発言と話題と人間のトークンを送る。Lambda はトークンを確かめて発言を記録に置き、会話の Runtime を呼ぶ。ランチャーが人間のトークンと JWT-SVID を IdP で交換し、AI は sub が人間、act が会話のエージェントのトークンでツールを呼ぶ。返事の断片は Runtime と Lambda を通って画面へ流れ、Lambda は流し終えた返事を記録に置く。画面が途中で閉じても、Lambda は返事を置く。",
+  "participants": [
+    { "id": "dev", "name": "開発者", "sub": "画面" },
+    { "id": "lam", "name": "チャットの Lambda", "sub": "関数 URL", "cls": "k1" },
+    { "id": "rt", "name": "会話の Runtime", "sub": "ランチャーと Box", "cls": "k1" },
+    { "id": "idp", "name": "IdP", "cls": "k1" },
+    { "id": "mcp", "name": "MCP サーバー", "cls": "k1" }
+  ],
+  "items": [
+    { "from": "dev", "to": "lam", "label": "発言、話題、トークン" },
+    { "from": "lam", "to": "lam", "label": "確かめて発言を置く", "type": "self" },
+    { "from": "lam", "to": "rt", "label": "発言と人間のトークン" },
+    { "from": "rt", "to": "idp", "label": "人間のトークンと JWT-SVID" },
+    { "from": "idp", "to": "rt", "label": "sub は人間、act は会話", "type": "return" },
+    { "from": "rt", "to": "mcp", "label": "カード、下書き" },
+    { "from": "rt", "to": "lam", "label": "返事の断片", "type": "return" },
+    { "from": "lam", "to": "dev", "label": "断片を流す（SSE）", "type": "return" },
+    { "from": "lam", "to": "lam", "label": "返事を記録に置く", "type": "self" },
+    { "note": { "over": ["dev", "lam"], "text": "画面が閉じても、返事は記録に置く" } },
+    { "note": { "over": ["lam", "rt"], "text": "3 ターンごとに、まとめを更新する" } }
+  ]
+}
