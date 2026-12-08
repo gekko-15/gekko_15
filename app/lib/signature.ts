@@ -1,4 +1,4 @@
-// 署名を確かめるサービスの判定（設計書 5 節、R-43〜R-46、R-48）。
+// 署名を確かめるサービスの判定（設計書 6 節、R-43〜R-46、R-48）。
 // 次の順で確かめ、どれかが外れたら受け付けない。
 //   1. 署名が、ユーザーの公開鍵で検証でき、対象のハッシュと一致する。
 //   2. チェックリストの全項目に答えがあり、「いいえ」がない。
@@ -7,7 +7,8 @@
 import { createHash, createPublicKey, verify, type JsonWebKey } from 'node:crypto';
 import { contentHash } from './hash.ts';
 
-export type SignatureKind = 'submit' | 'approve' | 'adopt';
+/** file は起票（判断 28）。変更チケットの要求の文書の版に署名する。 */
+export type SignatureKind = 'file' | 'submit' | 'approve' | 'adopt';
 export type TicketType = 'change' | 'work' | 'merge' | 'release';
 export type Answer = 'yes' | 'no';
 

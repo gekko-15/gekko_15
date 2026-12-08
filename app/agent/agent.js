@@ -58,9 +58,11 @@ function instructionDir(name) {
 }
 
 function planText(plan) {
+  const list = (xs) => (xs ?? []).map((x) => `- ${x}`).join('\n');
   return [
-    `目的: ${plan.goal}`, `範囲: ${plan.scope}`, `終了の条件: ${plan.done}`,
-    `打ち切り: ターン ${plan.limits?.maxTurns}、期限 ${plan.limits?.deadlineMinutes} 分`, `テスト: ${plan.tests}`, `戻し方: ${plan.rollback}`,
+    `目的: ${plan.purpose}`, `目標: ${plan.goal}`, `達成の基準:\n${list(plan.done)}`,
+    `打ち切り: ターン ${plan.cutoff?.maxTurns}、期限 ${plan.cutoff?.deadlineMinutes} 分`, `手順:\n${list(plan.steps)}`,
+    ...(plan.notes ? [`メモ:\n${plan.notes}`] : []),
   ].join('\n');
 }
 
@@ -77,7 +79,7 @@ async function work(body) {
   const r = await runClaude([
     '-p', prompt, '--output-format', 'json', '--setting-sources', 'user', '--append-system-prompt', body.systemPrompt,
     '--mcp-config', cfg, '--strict-mcp-config', '--add-dir', body.wc, '--add-dir', path.dirname(body.reportPath),
-    '--max-turns', String(body.plan.limits?.maxTurns ?? 30), '--dangerously-skip-permissions',
+    '--max-turns', String(body.plan.cutoff?.maxTurns ?? 60), '--dangerously-skip-permissions',
   ], cwd, Number(body.timeoutMs ?? 30 * 60_000));
   fs.rmSync(cfg, { force: true });
   return r;

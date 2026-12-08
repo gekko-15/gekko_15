@@ -15,13 +15,13 @@ export interface AgentRegistration {
 /** ロールごとに出す scope。作業は、承認した作業チケットの中でだけ使う。 */
 export const ROLE_SCOPES: Record<AgentRole, readonly string[]> = {
   work: ['work'],
-  conversation: ['ticket:read', 'ticket:create'],
+  conversation: ['ticket:read', 'ticket:create', 'work:draft'],
   report: ['report:write'],
 };
 
 /** 人間の役（Cognito のグループ）ごとの権限。会話の AI は、この権限とロールの重なる部分で動く。 */
 export const HUMAN_SCOPES: Record<string, readonly string[]> = {
-  developer: ['ticket:read', 'ticket:create', 'ticket:withdraw'],
+  developer: ['ticket:read', 'ticket:create', 'ticket:withdraw', 'work:draft'],
   approver: ['ticket:read'],
   librarian: ['ticket:read', 'ticket:create'],
   auditor: ['ticket:read'],

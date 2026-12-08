@@ -8,7 +8,9 @@ export const TOKEN_HEADER = 'x-gekko-token';
 
 /** ツールごとに要る scope と、作業の承認に結びつくか。 */
 export const TOOLS = {
+  propose_choices: { scope: 'ticket:read', boundToApproval: false, writes: true },
   create_ticket: { scope: 'ticket:create', boundToApproval: false, writes: true },
+  draft_work: { scope: 'work:draft', boundToApproval: false, writes: true },
   run_tests: { scope: 'work', boundToApproval: true, writes: false },
   put_result: { scope: 'work', boundToApproval: true, writes: true },
 } as const;

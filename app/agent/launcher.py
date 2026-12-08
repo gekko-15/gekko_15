@@ -194,7 +194,7 @@ def diff_of(wc):
 def run_work(p, token, base, wc, task_id):
     report_path = os.path.join(base, "report.md")
     try:
-        deadline_ms = int(p["plan"]["limits"]["deadlineMinutes"]) * 60_000
+        deadline_ms = int(p["plan"]["cutoff"]["deadlineMinutes"]) * 60_000
         r = call_box({
             "mode": "work", "ticket": p["ticketId"], "startCommit": p["startCommit"], "wc": wc, "reportPath": report_path,
             "plan": p["plan"], "token": token, "systemPrompt": instructions("work", wc, p["startCommit"]), "timeoutMs": deadline_ms,

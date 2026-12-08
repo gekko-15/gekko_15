@@ -1,11 +1,11 @@
-// 監査: 動いているバージョンから、リリース、マージ、採用、作業、変更チケットまで逆に辿り、
+// 監査: 動いているバージョンから、リリース、マージ、採用、作業、変更チケットの起票まで逆に辿り、
 // 各ステップの署名とハッシュをその場で確かめ直す（R-66、R-67、判断 17）。
 // 記録の読み方は AuditSource に分け、手元のスクリプトは DynamoDB と S3、試験は手元の配列から読む。
 import type { JsonWebKey } from 'node:crypto';
 import { canonicalJson, contentHash, sha256Hex } from './hash.ts';
 import { checklistFor } from './checklists.ts';
 import { challengeOf, signingTarget, verifyAssertion, type SignatureKind, type SignatureRecord } from './signature.ts';
-import type { ChangeTicket, MergeTicket, ReleaseTicket, Series, SignatureIndex, Ticket, WorkTicket } from './model.ts';
+import type { ChangeRef, ChangeTicket, MergeTicket, ReleaseTicket, Series, SignatureIndex, Ticket, WorkTicket } from './model.ts';
 
 export interface AuditSource {
   rpId: string;
@@ -34,7 +34,7 @@ export interface AuditStep {
   link: string;
   signatures: SignatureCheck[];
   problems: string[];
-  /** 変更チケットの起票の出どころ（会話のエージェント）。 */
+  /** 変更チケットの下書きの出どころ（会話のエージェント）。作業の対象にしたのは、起票の署名をした人である。 */
   createdBy?: string;
   createdVia?: string;
 }
@@ -171,7 +171,7 @@ export async function audit(src: AuditSource, runningVersion: string): Promise<A
   steps.push(ms);
 
   // 系列ごとに、マージに入れた採用から、出発点まで作業を辿る
-  const changes = new Set<string>();
+  const changes = new Map<string, { work: string; ref: ChangeRef }[]>();
   for (const seriesId of merge.content.series) {
     const head = merge.content.heads?.[seriesId];
     const series = await src.getSeries(seriesId);
@@ -195,19 +195,31 @@ export async function audit(src: AuditSource, runningVersion: string): Promise<A
       const ws = await checkTicket(src, work, `採用したコミットが、系列 ${seriesId} の ${commit === head ? 'マージに入れたもの' : '次の作業の出発のコミット'}と同じ`, ['submit', 'approve', 'adopt']);
       if (work.state !== 'adopted') ws.problems.push(`作業の状態が採用済みでない（${work.state}）`);
       steps.push(ws);
-      changes.add(work.content.changeId);
+      const refs = work.content.changes ?? [];
+      const ids = work.content.changeIds ?? [];
+      if (ids.length !== refs.length || ids.some((id) => !refs.some((r) => r.id === id))) ws.problems.push('作業の変更チケットの並びと、起票した版の並びが合わない');
+      for (const ref of refs) changes.set(ref.id, [...(changes.get(ref.id) ?? []), { work: work.id, ref }]);
       commit = work.content.startCommit;
     }
   }
 
-  // 変更チケット: 署名はなく、起票の出どころを示す
-  for (const id of changes) {
+  // 変更チケット: 作業が指す版を、起票の署名まで辿る（判断 28）。版 n は、n 番目の起票の署名である
+  for (const [id, uses] of changes) {
     const c = tickets.find((t): t is ChangeTicket => t.type === 'change' && t.id === id);
     if (!c) {
       top.push(`変更チケット ${id} がない`);
       continue;
     }
-    steps.push({ ticketId: c.id, type: 'change', title: c.title, link: '作業チケットが指す変更チケット', signatures: [], problems: [], createdBy: c.createdBy, createdVia: c.createdVia });
+    const cs = await checkTicket(src, c, `作業チケット ${uses.map((u) => u.work).join('、')} が指す起票の版`, ['file']);
+    cs.createdBy = c.createdBy;
+    cs.createdVia = c.createdVia;
+    const files = [...(await src.listSignatures(c.id))].filter((x) => x.kind === 'file').sort((a, b) => a.seq - b.seq);
+    for (const { work, ref } of uses) {
+      const sig = files[ref.version - 1];
+      if (!sig) cs.problems.push(`作業チケット ${work} が指す版 ${ref.version} の起票の署名がない`);
+      else if (sig.contentHash !== ref.contentHash) cs.problems.push(`作業チケット ${work} が指す版 ${ref.version} のハッシュが、起票の署名の中身と合わない`);
+    }
+    steps.push(cs);
   }
   return report();
 }

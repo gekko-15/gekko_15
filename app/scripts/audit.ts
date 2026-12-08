@@ -1,7 +1,9 @@
-// 監査のスクリプト（計画の 7 節、4b-4）。動いているバージョンから、リリース、マージ、採用、作業、変更チケットまで辿り、
+// 監査のスクリプト（計画の 7 節）。動いているバージョンから、リリース、マージ、採用、作業、変更チケットの起票まで辿り、
 // 各署名とハッシュを、記録のバケット（Object Lock）の本体と passkey の公開鍵で確かめ直す。読むだけで、何も書かない。
-// 使い方（app/ で）: node scripts/audit.ts [コミット]
+// 使い方（app/ で）: node scripts/audit.ts [--tamper-index] [コミット]
 //   コミットを渡さなければ、sample-api の動いている API の GET /version に尋ねる（スタックの名前は SAMPLE_API_STACK、既定は sample-api）。
+//   --tamper-index は、読んだ索引の最初の署名の中身のハッシュを、手元のメモリーの中だけで 1 文字変えて監査する。
+//   記録は書き換えない。食い違いを見つけることを見せるためのもので、終了コード 1 で終わるのが正しい。
 // 食い違いがあれば、終了コード 1 で終わる。
 import { execFileSync } from 'node:child_process';
 import { audit, type AuditSource } from '../lib/audit.ts';
@@ -18,7 +20,9 @@ process.env.AWS_REGION = REGION;
 process.env.TABLE_NAME = core.TableName;
 process.env.RECORD_BUCKET = core.RecordBucket;
 
-let commit = process.argv[2];
+const args = process.argv.slice(2);
+const tamper = args.includes('--tamper-index');
+let commit = args.find((a) => !a.startsWith('--'));
 if (!commit) {
   const url = outputs(process.env.SAMPLE_API_STACK ?? 'sample-api').ApiUrl;
   commit = (await (await fetch(`${url}/version`)).json()).commit;
@@ -29,11 +33,23 @@ if (!/^[0-9a-f]{40}$/.test(commit ?? '')) {
   process.exit(2);
 }
 
+let tamperedOne: string | undefined;
+/** 最初に読んだ署名の索引の、中身のハッシュの最後の 1 文字を変える（メモリーの中だけ）。 */
+async function tampered(ticketId: string) {
+  const list = await listSignatures(ticketId);
+  if (!tamperedOne && list[0]) {
+    const h = list[0].contentHash;
+    list[0] = { ...list[0], contentHash: h.slice(0, -1) + (h.at(-1) === '0' ? '1' : '0') };
+    tamperedOne = `${ticketId} の ${list[0].kind} の署名（${list[0].seq}）`;
+  }
+  return list;
+}
+
 const src: AuditSource = {
   rpId: new URL(core.AppOrigin).hostname,
   origin: core.AppOrigin,
   listTickets,
-  listSignatures,
+  listSignatures: tamper ? tampered : listSignatures,
   getSeries,
   // 過去の署名は、後で失効した passkey のものでも、記録の公開鍵で確かめ直す
   getPasskey: (user, credentialId) => getPasskey(user, credentialId, { includeRevoked: true }),
@@ -47,11 +63,12 @@ const src: AuditSource = {
   },
 };
 
-const r = await audit(src, commit);
+const r = await audit(src, commit!);
+if (tamper) console.log(`索引を書き換えた（メモリーの中だけ）: ${tamperedOne ?? 'なし'}`);
 for (const s of r.steps) {
   console.log(`\n${s.ticketId}（${s.type}）${s.title}`);
   console.log(`  つながり: ${s.link}`);
-  if (s.type === 'change') console.log(`  起票: ${s.createdBy}${s.createdVia ? `（代理: ${s.createdVia}）` : ''}`);
+  if (s.type === 'change') console.log(`  下書き: ${s.createdBy}${s.createdVia ? `（代理: ${s.createdVia}）` : ''}`);
   for (const c of s.signatures) console.log(`  [${c.problems.length ? '食い違い' : '合う'}] ${c.seq}. ${c.kind}（${c.signer}、${c.at}）${c.problems.map((p) => `\n      - ${p}`).join('')}`);
   for (const p of s.problems) console.log(`  [食い違い] ${p}`);
 }

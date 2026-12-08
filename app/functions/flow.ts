@@ -77,7 +77,8 @@ const actions: Record<string, (i: Input) => Promise<unknown>> = {
   /** 結果が置かれたか、期限を過ぎたかを見る。AI の申告は使わない（決まり B）。 */
   async checkWork(i) {
     const t = await mustTicket<WorkTicket>(i.ticketId);
-    const expired = Date.now() - Number(i.startedAt) > t.content.plan.limits.deadlineMinutes * 60_000;
+    if (!t.content.plan) throw new Error(`作業チケット ${t.id} に計画がない`);
+    const expired = Date.now() - Number(i.startedAt) > t.content.plan.cutoff.deadlineMinutes * 60_000;
     return { done: !!t.result, expired };
   },
 

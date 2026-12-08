@@ -1,88 +1,67 @@
-// アプリの API（API Gateway の Cognito のオーソライザーの後ろ）。チケットの下書きと読み取り、署名の passkey の登録を受ける。
-// 署名は署名を確かめるサービス（functions/signature.ts）が受ける。このロールは、流れの再開もタスクトークンの読み取りもできない。
-//   GET  /api/me                 利用者、役、登録した署名の passkey
-//   GET  /api/tickets            チケットの一覧
-//   GET  /api/tickets/{id}       チケットと、署名、ビルド、MCP サーバーへの呼び出しの記録
-//   POST /api/tickets            作業、マージ、リリースのチケットを下書きで作る（変更チケットは会話の AI が起票する）
-//   PUT  /api/tickets/{id}       下書きの作業チケットの計画を直す
-//   POST /api/passkeys/options   署名の passkey の登録を始める
-//   POST /api/passkeys           署名の passkey を登録する
-//   GET  /api/tickets/{id}/result 作業チケットの差分と報告（記録のバケットから読む）
-//   GET  /api/conversation       自分の会話（発言と返事の直近 50 件）
-//   POST /api/conversation       発言を置き、会話の Lambda を非同期で起こす。返事は GET で取りに行く（設計書 2 節）
+// アプリの API（API Gateway の Cognito のオーソライザーの後ろ）。チケットの読み取りと下書き、計画の確かめ、AI に尋ねる、
+// 会話、署名の passkey の登録を受ける。署名は署名を確かめるサービス（functions/signature.ts）が受ける。
+// このロールは、流れの再開もタスクトークンの読み取りもできない。
+//   GET  /api/me                      利用者、役、登録した署名の passkey
+//   GET  /api/tickets                 チケットの一覧と、それぞれの「あなたの番」
+//   GET  /api/tickets/{id}            チケットと、署名、ビルド、MCP サーバーへの呼び出し、AI に尋ねた質問と答えの記録
+//   POST /api/tickets                 マージかリリースのチケットを下書きで作る（文書はシステムが組み立てる）。
+//                                     作業チケットは会話の AI が下書きし、変更チケットは会話の AI が起票する（決まり A）
+//   POST /api/tickets/{id}/checks     下書きの作業チケットの、計画の確かめに答える（R-18）
+//   PUT  /api/tickets/{id}            下書きのリリースチケットの「失敗時に戻せる」に答える（決まり F）
+//   GET  /api/tickets/{id}/result     作業チケットの差分と報告（記録のバケットから読む）
+//   GET  /api/tickets/{id}/diff       マージとリリースのチケットの差分（GitHub の公開の API から読む）
+//   POST /api/tickets/{id}/ask        AI に尋ねる。質問を置き、会話の Lambda を非同期で起こす。答えは GET で取りに行く（R-53）
+//   GET  /api/conversation            自分の会話（発言と返事の直近 50 件）
+//   POST /api/conversation            発言を置き、会話の Lambda を非同期で起こす。カードへの答えも発言として置く（R-2）
+//   POST /api/passkeys/options        署名の passkey の登録を始める
+//   POST /api/passkeys                署名の passkey を登録する
 import { randomBytes } from 'node:crypto';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
-import { getObjectText, listMessages, putMessage, getSeries, getTicket, listBuilds, listCalls, listPasskeys, listSignatures, listTickets, nextTicketId, putChallenge, putPasskey, putSeries, putTicket, takeChallenge } from '../lib/store.ts';
+import {
+  getMessage, getObjectText, getSeries, getTicket, listBuilds, listCalls, listMessages, listPasskeys, listQuestions, listSignatures, listTickets,
+  nextTicketId, putChallenge, putMessage, putPasskey, putQuestion, putSeries, putTicket, takeChallenge,
+} from '../lib/store.ts';
 import { assertNoInferenceToken } from '../lib/secret-guard.ts';
 import { publicGet } from '../lib/github.ts';
 import { registrationOptions, verifyRegistration } from '../lib/passkey.ts';
 import { enrollmentRefusal, registrationRefusal, unusablePassword } from '../lib/login-passkey.ts';
 import { AdminSetUserPasswordCommand, CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
-import { nowIso, type MergeTicket, type ReleaseTicket, type Ticket, type WorkPlan, type WorkTicket } from '../lib/model.ts';
+import { answerCheck, PlanRejected } from '../lib/plan.ts';
+import { draftMerge, draftRelease, yourTurn, type DraftDeps } from '../lib/tickets.ts';
+import { ticketDiffs } from '../lib/diffs.ts';
+import { nowIso, type ReleaseTicket, type TicketQuestion, type WorkTicket } from '../lib/model.ts';
 import { bodyOf, HttpError, json, userOf, type HttpEvent, type HttpResult } from '../lib/http.ts';
 
 const REPO = process.env.REPO!;
 const lambda = new LambdaClient({});
 const cognito = new CognitoIdentityProviderClient({});
 const mainHead = async (): Promise<string> => (await publicGet(`/repos/${REPO}/commits/main`)).sha;
+const deps: DraftDeps = { listTickets, getSeries, putSeries, mainHead, nextTicketId, now: nowIso };
 
 function need(groups: string[], any: string[]) {
   if (!any.some((g) => groups.includes(g))) throw new HttpError(403, `役（${any.join('、')}）がない`);
 }
 
-function checkPlan(p: any): WorkPlan {
-  const s = (v: unknown) => (typeof v === 'string' ? v : '');
-  const plan: WorkPlan = {
-    goal: s(p?.goal), scope: s(p?.scope), done: s(p?.done), tests: s(p?.tests), rollback: s(p?.rollback),
-    limits: { maxTurns: Number(p?.limits?.maxTurns ?? 30), deadlineMinutes: Number(p?.limits?.deadlineMinutes ?? 30) },
-  };
-  if (!(plan.limits.maxTurns > 0 && plan.limits.maxTurns <= 200)) throw new HttpError(400, 'ターンの上限は 1〜200');
-  if (!(plan.limits.deadlineMinutes > 0 && plan.limits.deadlineMinutes <= 120)) throw new HttpError(400, '期限は 1〜120 分');
-  return plan;
+/** 人間のトークンを、会話の Lambda の呼び出しの中だけで渡す。記録には置かない。 */
+function humanTokenOf(event: HttpEvent): string {
+  const t = (event.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
+  if (!t) throw new HttpError(401, 'トークンがない');
+  return t;
 }
 
-async function create(user: string, groups: string[], b: any): Promise<Ticket> {
-  const at = nowIso();
-  const base = { state: 'draft' as const, createdBy: user, createdAt: at, updatedAt: at };
-  if (b.type === 'work') {
-    need(groups, ['developer']);
-    const change = await getTicket(String(b.changeId ?? ''));
-    if (!change || change.type !== 'change') throw new HttpError(400, '変更チケットがない');
-    // 系列は変更チケットごとに 1 つ。最後の採用が、次の作業の出発のコミットになる
-    const seriesId = change.id.toLowerCase();
-    let series = await getSeries(seriesId);
-    if (!series) {
-      const head = await mainHead();
-      series = { id: seriesId, branch: `gekko/${seriesId}/series`, base: head, lastAdopted: head };
-      await putSeries(series);
-    }
-    const t: WorkTicket = {
-      ...base, id: await nextTicketId('work'), type: 'work', title: String(b.title ?? change.title),
-      content: { changeId: change.id, series: series.id, startCommit: series.lastAdopted, plan: checkPlan(b.plan) },
-    };
-    return t;
-  }
-  if (b.type === 'merge') {
-    need(groups, ['librarian', 'developer']);
-    const ids: string[] = Array.isArray(b.series) ? b.series.map(String) : [];
-    if (!ids.length) throw new HttpError(400, 'マージに入れる系列がない');
-    const heads: Record<string, string> = {};
-    for (const id of ids) {
-      const s = await getSeries(id);
-      if (!s || s.lastAdopted === s.base) throw new HttpError(400, `系列 ${id} に採用がない`);
-      heads[id] = s.lastAdopted;
-    }
-    const t: MergeTicket = { ...base, id: await nextTicketId('merge'), type: 'merge', title: String(b.title ?? `マージ: ${ids.join(', ')}`), content: { series: ids, heads, base: await mainHead() } };
-    return t;
-  }
-  if (b.type === 'release') {
-    need(groups, ['librarian', 'developer']);
-    const m = await getTicket<MergeTicket>(String(b.mergeId ?? ''));
-    if (!m || m.type !== 'merge' || m.state !== 'done' || !m.merge) throw new HttpError(400, '終わったマージチケットがない');
-    const t: ReleaseTicket = { ...base, id: await nextTicketId('release'), type: 'release', title: String(b.title ?? `リリース: ${m.id}`), content: { commit: m.merge.commit, mergeId: m.id } };
-    return t;
-  }
-  throw new HttpError(400, '作れるのは work、merge、release のチケット');
+async function wakeConverse(payload: unknown) {
+  await lambda.send(new InvokeCommand({ FunctionName: process.env.CONVERSE_FUNCTION!, InvocationType: 'Event', Payload: new TextEncoder().encode(JSON.stringify(payload)) }));
+}
+
+/** カードへの答え: 自分の会話のカードで、まだ答えていないものだけ。発言の文は選んだ選択肢の名前にする（R-2）。 */
+async function answerText(user: string, a: any, history: Awaited<ReturnType<typeof listMessages>>): Promise<{ text: string; answerTo: { messageId: string; card: number; option: number } }> {
+  const answerTo = { messageId: String(a?.messageId ?? ''), card: Number(a?.card), option: Number(a?.option) };
+  const m = await getMessage(user, answerTo.messageId);
+  const card = m?.cards?.[answerTo.card];
+  const opt = card?.options[answerTo.option];
+  if (!m || !card || !opt) throw new HttpError(400, '答えるカードか選択肢がない');
+  if (history.some((x) => x.answerTo?.messageId === answerTo.messageId && x.answerTo.card === answerTo.card)) throw new HttpError(409, 'このカードには答えてある');
+  return { text: opt.label, answerTo };
 }
 
 async function route(event: HttpEvent): Promise<HttpResult> {
@@ -98,56 +77,106 @@ async function route(event: HttpEvent): Promise<HttpResult> {
   }
 
   if (method === 'GET' && path === '/me') return json(200, { user, groups, viaPasskey, passkeys: await listPasskeys(user) });
-  if (method === 'GET' && path === '/tickets') return json(200, { tickets: await listTickets(), at: nowIso() });
+  if (method === 'GET' && path === '/tickets') {
+    const tickets = (await listTickets()).map((t) => ({ ...t, yourTurn: yourTurn(t, user, groups) }));
+    return json(200, { tickets, at: nowIso() });
+  }
   if (method === 'POST' && path === '/tickets') {
     const b = bodyOf(event);
     assertNoInferenceToken(b);
-    const t = await create(user, groups, b);
-    await putTicket(t, 'new');
-    return json(201, t);
+    need(groups, ['librarian', 'developer']);
+    if (b.type === 'merge') {
+      const t = await draftMerge(deps, user);
+      await putTicket(t, 'new');
+      return json(201, t);
+    }
+    if (b.type === 'release') {
+      const t = await draftRelease(deps, user, b.mergeId);
+      await putTicket(t, 'new');
+      return json(201, t);
+    }
+    throw new HttpError(400, 'ここで作れるのはマージとリリースのチケット。変更と作業のチケットは、会話の AI が下書きする');
   }
-  const m = path.match(/^\/tickets\/([A-Z]-\d+)$/);
-  if (m && method === 'GET') {
-    const t = await getTicket(m[1]);
-    if (!t) throw new HttpError(404, `チケット ${m[1]} がない`);
-    const [signatures, builds, calls] = await Promise.all([listSignatures(t.id), listBuilds(t.id), listCalls(t.id)]);
-    return json(200, { ticket: t, signatures, builds, calls, at: nowIso() });
+  const m = path.match(/^\/tickets\/([A-Z]-\d+)(\/[a-z]+)?$/);
+  const id = m?.[1] ?? '';
+  const sub = m?.[2] ?? '';
+  if (m && !sub && method === 'GET') {
+    const t = await getTicket(id);
+    if (!t) throw new HttpError(404, `チケット ${id} がない`);
+    const [signatures, builds, calls, questions] = await Promise.all([listSignatures(t.id), listBuilds(t.id), listCalls(t.id), listQuestions(t.id)]);
+    return json(200, { ticket: { ...t, yourTurn: yourTurn(t, user, groups) }, signatures, builds, calls, questions, at: nowIso() });
   }
-  if (m && method === 'PUT') {
-    const t = await getTicket<WorkTicket>(m[1]);
-    if (!t || t.type !== 'work') throw new HttpError(404, `作業チケット ${m[1]} がない`);
-    if (t.createdBy !== user) throw new HttpError(403, '作った人だけが直せる');
+  if (m && sub === '/checks' && method === 'POST') {
+    const t = await getTicket<WorkTicket>(id);
+    if (!t || t.type !== 'work') throw new HttpError(404, `作業チケット ${id} がない`);
+    if (t.state !== 'draft') throw new HttpError(409, '確かめに答えられるのは、提出の前だけ');
+    if (t.createdBy !== user) throw new HttpError(403, '計画を確かめるのは、下書きを頼んだ開発者');
     const b = bodyOf(event);
-    assertNoInferenceToken(b);
-    t.content.plan = checkPlan(b.plan);
-    if (b.title) t.title = String(b.title);
+    if (!t.content.plan) throw new HttpError(409, '計画の下書きがまだない');
+    const r = answerCheck(t.content.plan, t.content.checks, Number(b.index), Number(b.option), user, nowIso());
+    t.content = { ...t.content, plan: r.plan, checks: r.checks };
     t.updatedAt = nowIso();
     await putTicket(t, 'draft');
     return json(200, t);
   }
-  const r = path.match(/^\/tickets\/([A-Z]-\d+)\/result$/);
-  if (r && method === 'GET') {
-    const t = await getTicket<WorkTicket>(r[1]);
-    if (!t || t.type !== 'work') throw new HttpError(404, `作業チケット ${r[1]} がない`);
-    if (!t.result) throw new HttpError(404, `作業チケット ${r[1]} に結果がまだない`);
+  if (m && !sub && method === 'PUT') {
+    const t = await getTicket<ReleaseTicket>(id);
+    if (!t || t.type !== 'release') throw new HttpError(404, `リリースチケット ${id} がない`);
+    if (t.state !== 'draft') throw new HttpError(409, '答えられるのは、提出の前だけ');
+    if (t.createdBy !== user) throw new HttpError(403, '下書きした人だけが答えられる');
+    const v = bodyOf(event).reversible;
+    if (v !== 'yes' && v !== 'no') throw new HttpError(400, '「失敗時に戻せる」は yes か no');
+    t.content = { ...t.content, reversible: v };
+    t.updatedAt = nowIso();
+    await putTicket(t, 'draft');
+    return json(200, t);
+  }
+  if (m && sub === '/result' && method === 'GET') {
+    const t = await getTicket<WorkTicket>(id);
+    if (!t || t.type !== 'work') throw new HttpError(404, `作業チケット ${id} がない`);
+    if (!t.result) throw new HttpError(404, `作業チケット ${id} に結果がまだない`);
     const [diff, report] = await Promise.all([getObjectText('RECORD_BUCKET', t.result.diffKey), getObjectText('RECORD_BUCKET', t.result.reportKey)]);
     return json(200, { ticketId: t.id, diff, report, diffSha256: t.result.diffSha256, at: t.result.at });
+  }
+  if (m && sub === '/diff' && method === 'GET') {
+    const t = await getTicket(id);
+    if (!t || (t.type !== 'merge' && t.type !== 'release')) throw new HttpError(404, `マージかリリースのチケット ${id} がない`);
+    return json(200, { ticketId: t.id, diffs: await ticketDiffs(REPO, t, await listTickets()), at: nowIso() });
+  }
+  if (m && sub === '/ask' && method === 'POST') {
+    const t = await getTicket(id);
+    if (!t || t.type === 'change') throw new HttpError(404, `作業、マージ、リリースのチケット ${id} がない`);
+    const question = String(bodyOf(event).question ?? '').trim();
+    if (!question) throw new HttpError(400, '質問が空');
+    if (question.length > 1000) throw new HttpError(400, '質問は 1000 字まで');
+    assertNoInferenceToken(question);
+    const humanToken = humanTokenOf(event);
+    const qs = await listQuestions(t.id);
+    if (qs.some((q) => q.status === 'pending')) throw new HttpError(409, '前の質問の答えを待っている');
+    const at = nowIso();
+    const q: TicketQuestion = { ticketId: t.id, id: `${at}#${randomBytes(3).toString('hex')}`, asker: user, question, status: 'pending', at };
+    await putQuestion(q);
+    await wakeConverse({ kind: 'ask', question: q, humanToken });
+    return json(202, q);
   }
   if (method === 'GET' && path === '/conversation') return json(200, { messages: await listMessages(user), at: nowIso() });
   if (method === 'POST' && path === '/conversation') {
     need(groups, ['developer']);
-    const message = String(bodyOf(event).message ?? '').trim();
+    const b = bodyOf(event);
+    const history = await listMessages(user);
+    if (history.some((x) => x.status === 'pending')) throw new HttpError(409, '前の発言の返事を待っている');
+    let message = String(b.message ?? '').trim();
+    let answerTo;
+    if (b.answerTo) ({ text: message, answerTo } = await answerText(user, b.answerTo, history));
     if (!message) throw new HttpError(400, '発言が空');
     if (message.length > 4000) throw new HttpError(400, '発言は 4000 字まで');
     assertNoInferenceToken(message);
-    // 人間のトークンは、会話の Lambda の呼び出しの中だけで渡す。記録には置かない
-    const humanToken = (event.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
-    if (!humanToken) throw new HttpError(401, 'トークンがない');
+    const humanToken = humanTokenOf(event);
     const at = nowIso();
-    const m = { id: `${at}#${randomBytes(3).toString('hex')}`, user, message, status: 'pending' as const, at };
-    await putMessage(m);
-    await lambda.send(new InvokeCommand({ FunctionName: process.env.CONVERSE_FUNCTION!, InvocationType: 'Event', Payload: new TextEncoder().encode(JSON.stringify({ message: m, humanToken })) }));
-    return json(202, m);
+    const msg = { id: `${at}#${randomBytes(3).toString('hex')}`, user, message, answerTo, status: 'pending' as const, at };
+    await putMessage(msg);
+    await wakeConverse({ kind: 'conversation', message: msg, humanToken });
+    return json(202, msg);
   }
   if (method === 'POST' && (path === '/passkeys/options' || path === '/passkeys')) {
     // passkey は 1 人 1 つ（passkey でログインしていても、足させない）
@@ -191,6 +220,7 @@ export async function handler(event: HttpEvent): Promise<HttpResult> {
   } catch (e) {
     if (e instanceof HttpError) return json(e.status, { error: e.message });
     if ((e as Error).name === 'InferenceTokenRejected') return json(400, { error: (e as Error).message });
+    if (e instanceof PlanRejected) return json(400, { error: e.message });
     if ((e as Error).name === 'ConditionalCheckFailedException') return json(409, { error: 'ほかの操作で状態が変わった。取り直す' });
     throw e;
   }

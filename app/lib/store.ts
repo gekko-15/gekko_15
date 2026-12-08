@@ -7,7 +7,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3
 import type { JsonWebKey } from 'node:crypto';
 import { canonicalJson, sha256Hex } from './hash.ts';
 import type { ApprovalRecord } from './idp.ts';
-import type { BuildIndex, Series, SignatureIndex, Ticket } from './model.ts';
+import type { AiJob, BuildIndex, Bundle, Choice, JobStatus, Series, SignatureIndex, Ticket, TicketQuestion } from './model.ts';
 
 const env = (name: string) => {
   const v = process.env[name];
@@ -210,12 +210,22 @@ export async function listCalls(ticketId: string): Promise<CallRecord[]> {
 }
 
 // --- 会話（人ごと）。発言と返事を 1 件にまとめ、返事が来たら同じ件を書き換える。人間のトークンは置かない ---
+/** 会話のカード（R-1、R-6）。会話の AI が MCP サーバーの propose_choices で発言に付ける。 */
+export interface ConversationCard {
+  question: string;
+  options: Choice[];
+}
+
 export interface ConversationMessage {
   id: string;
   user: string;
   message: string;
+  /** カードで選んだ答えなら、どのカードの何番めか（R-2）。答えも開発者の発言として残る */
+  answerTo?: { messageId: string; card: number; option: number };
   status: 'pending' | 'done' | 'error';
   reply?: string;
+  /** 返事に付いたカード。答えたかは、後の発言の answerTo で決まる */
+  cards?: ConversationCard[];
   error?: string;
   turns?: number;
   /** 会話の AI が使ったトークンの主張（sub は人間、act は会話のエージェント）。トークンの値は置かない */
@@ -224,8 +234,41 @@ export interface ConversationMessage {
   repliedAt?: string;
 }
 
+const msgKey = (user: string, id: string) => ({ pk: `CONV#${user}`, sk: `MSG#${id}` });
+
 export async function putMessage(m: ConversationMessage): Promise<void> {
-  await db().send(new PutCommand({ TableName: T(), Item: { pk: `CONV#${m.user}`, sk: `MSG#${m.id}`, ...m } }));
+  await db().send(new PutCommand({ TableName: T(), Item: { ...msgKey(m.user, m.id), ...m } }));
+}
+
+export async function getMessage(user: string, id: string): Promise<ConversationMessage | undefined> {
+  const r = await db().send(new GetCommand({ TableName: T(), Key: msgKey(user, id), ConsistentRead: true }));
+  if (!r.Item) return undefined;
+  const { pk: _pk, sk: _sk, ...m } = r.Item;
+  return m as ConversationMessage;
+}
+
+/** 返事を書く。カード（MCP サーバーが先に足したもの）は消さない。 */
+export async function finishMessage(user: string, id: string, f: Pick<ConversationMessage, 'status'> & Partial<Pick<ConversationMessage, 'reply' | 'error' | 'turns' | 'token' | 'repliedAt'>>): Promise<void> {
+  const entries = Object.entries(f).filter(([, v]) => v !== undefined);
+  await db().send(new UpdateCommand({
+    TableName: T(), Key: msgKey(user, id),
+    UpdateExpression: `SET ${entries.map((_, i) => `#k${i} = :v${i}`).join(', ')}`,
+    ExpressionAttributeNames: Object.fromEntries(entries.map(([k], i) => [`#k${i}`, k])),
+    ExpressionAttributeValues: Object.fromEntries(entries.map(([, v], i) => [`:v${i}`, v])),
+  }));
+}
+
+/** 返事を待っている発言に、カードを足す。カードの番号を返す。 */
+export async function appendCard(user: string, id: string, card: ConversationCard): Promise<number> {
+  const r = await db().send(new UpdateCommand({
+    TableName: T(), Key: msgKey(user, id),
+    UpdateExpression: 'SET cards = list_append(if_not_exists(cards, :empty), :c)',
+    ConditionExpression: 'attribute_exists(pk) AND #s = :pending',
+    ExpressionAttributeNames: { '#s': 'status' },
+    ExpressionAttributeValues: { ':empty': [], ':c': [card], ':pending': 'pending' },
+    ReturnValues: 'UPDATED_NEW',
+  }));
+  return (r.Attributes?.cards as unknown[]).length - 1;
 }
 
 export async function listMessages(user: string, limit = 50): Promise<ConversationMessage[]> {
@@ -234,4 +277,73 @@ export async function listMessages(user: string, limit = 50): Promise<Conversati
     ScanIndexForward: false, Limit: limit,
   }));
   return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...m }) => m as ConversationMessage).reverse();
+}
+
+// --- 承認者が AI に尋ねた質問と答え（チケットの下に置く。R-53） ---
+const qaKey = (ticketId: string, id: string) => ({ pk: `T#${ticketId}`, sk: `QA#${id}` });
+
+export async function putQuestion(q: TicketQuestion): Promise<void> {
+  await db().send(new PutCommand({ TableName: T(), Item: { ...qaKey(q.ticketId, q.id), ...q } }));
+}
+
+export async function listQuestions(ticketId: string): Promise<TicketQuestion[]> {
+  const r = await db().send(new QueryCommand({ TableName: T(), KeyConditionExpression: 'pk = :p AND begins_with(sk, :s)', ExpressionAttributeValues: { ':p': `T#${ticketId}`, ':s': 'QA#' }, ConsistentRead: true }));
+  return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...q }) => q as TicketQuestion);
+}
+
+// --- AI の仕事（判断 25）。仕事の ID を種類、対象、きっかけから作り、条件つきの書き込みで 1 度だけ積む ---
+const jobKey = (id: string) => ({ pk: `JOB#${id}`, sk: 'META' });
+
+/** 仕事を積む。同じ ID がすでにあれば false を返し、積まない。 */
+export async function putJob(j: AiJob): Promise<boolean> {
+  try {
+    await db().send(new PutCommand({ TableName: T(), Item: { ...jobKey(j.id), ...j }, ConditionExpression: 'attribute_not_exists(pk)' }));
+    return true;
+  } catch (e) {
+    if ((e as Error).name === 'ConditionalCheckFailedException') return false;
+    throw e;
+  }
+}
+
+export async function getJob(id: string): Promise<AiJob | undefined> {
+  const r = await db().send(new GetCommand({ TableName: T(), Key: jobKey(id), ConsistentRead: true }));
+  if (!r.Item) return undefined;
+  const { pk: _pk, sk: _sk, ...j } = r.Item;
+  return j as AiJob;
+}
+
+/** 仕事の状態を進める。今の状態が from でなければ false を返す（2 つ目の起動は動かない）。 */
+export async function moveJob(id: string, from: JobStatus, to: JobStatus, fields: Partial<Pick<AiJob, 'error' | 'startedAt' | 'endedAt'>> = {}): Promise<boolean> {
+  const sets = Object.entries(fields).filter(([, v]) => v !== undefined);
+  try {
+    await db().send(new UpdateCommand({
+      TableName: T(), Key: jobKey(id),
+      UpdateExpression: `SET #s = :to${sets.map(([k]) => `, #${k} = :${k}`).join('')}`,
+      ConditionExpression: '#s = :from',
+      ExpressionAttributeNames: { '#s': 'status', ...Object.fromEntries(sets.map(([k]) => [`#${k}`, k])) },
+      ExpressionAttributeValues: { ':to': to, ':from': from, ...Object.fromEntries(sets.map(([k, v]) => [`:${k}`, v])) },
+    }));
+    return true;
+  } catch (e) {
+    if ((e as Error).name === 'ConditionalCheckFailedException') return false;
+    throw e;
+  }
+}
+
+// --- 束ね方の案（判断 26）。取り下げても消さない ---
+const bundleKey = (id: string) => ({ pk: 'BUNDLES', sk: `B#${id}` });
+
+export async function putBundle(b: Bundle): Promise<void> {
+  await db().send(new PutCommand({ TableName: T(), Item: { ...bundleKey(b.id), ...b } }));
+}
+
+export async function listBundles(): Promise<Bundle[]> {
+  const items: Bundle[] = [];
+  let start: Record<string, unknown> | undefined;
+  do {
+    const r = await db().send(new QueryCommand({ TableName: T(), KeyConditionExpression: 'pk = :p', ExpressionAttributeValues: { ':p': 'BUNDLES' }, ExclusiveStartKey: start }));
+    for (const { pk: _pk, sk: _sk, ...b } of r.Items ?? []) items.push(b as Bundle);
+    start = r.LastEvaluatedKey;
+  } while (start);
+  return items;
 }

@@ -59,7 +59,7 @@ test('会話の交換で、sub が人間、act がエージェント、scope が
   const c = decodeJwt(token) as GekkoClaims;
   assert.equal(c.sub, 'alice');
   assert.deepEqual(c.act, { sub: CONV_AGENT });
-  assert.equal(c.scope, 'ticket:read ticket:create');
+  assert.equal(c.scope, 'ticket:read ticket:create work:draft');
   assert.deepEqual(c.gekko_origin, { user: 'alice' });
 
   // 承認者の役には起票の権限がないので、重なる部分は読むことだけになる

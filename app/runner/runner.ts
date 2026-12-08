@@ -1,7 +1,7 @@
 // CodeBuild のランナー。gekko の資産として CodeBuild に渡し、対象のリポジトリのものは使わない。
 // 環境変数 MODE ごとに、決まった手順だけを走らせ、結果の JSON を成果物のバケットの RESULT_KEY に置く。
 //   bundle       出発のコミットの git bundle を作る（ワーキングコピーの元。R-85）
-//   test         出発のコミットに差分を当て、gekko.yml とテストの道具を出発のコミットに戻して、テストを走らせる（設計書 6 節）
+//   test         出発のコミットに差分を当て、gekko.yml とテストの道具を出発のコミットに戻して、テストを走らせる（設計書 7 節）
 //   materialize  出発のコミットに差分を当て、変わったファイルの一覧を作る（採用のコミットの中身）
 //   merge-test   マージのコミットで、そのコミットの gekko.yml のテストを走らせる
 //   deploy       リリースするコミットの deploy と verify を走らせ、running_version を読む

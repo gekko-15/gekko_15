@@ -56,3 +56,22 @@ export async function publicGet(path: string): Promise<any> {
   if (!r.ok) throw new Error(`GitHub GET ${path}: ${r.status}`);
   return r.json();
 }
+
+export interface DiffFile { filename: string; status: string; additions: number; deletions: number; patch: string }
+
+/** 公開のリポジトリの 2 つのコミットの差分（compare）。パッチは合わせて maxChars 字までにし、超えた分は切ったと示す。 */
+export async function compareDiff(repo: string, base: string, head: string, maxChars = 60_000): Promise<{ base: string; head: string; files: DiffFile[]; truncated: boolean }> {
+  const r = await publicGet(`/repos/${repo}/compare/${base}...${head}`);
+  let left = maxChars;
+  let truncated = false;
+  const files: DiffFile[] = (r.files ?? []).map((f: any) => {
+    let patch = String(f.patch ?? '');
+    if (patch.length > left) {
+      patch = `${patch.slice(0, Math.max(0, left))}\n…（ここから先は長いので切った）`;
+      truncated = true;
+    }
+    left = Math.max(0, left - patch.length);
+    return { filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, patch };
+  });
+  return { base, head, files, truncated };
+}
