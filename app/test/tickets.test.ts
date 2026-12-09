@@ -3,7 +3,7 @@
 // 起票の署名は、AI の代理のトークン（act のあるもの）を、記録を読む前に拒む。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bundlesToWithdraw, draftWork, openChanges, submitRefusal, yourTurn, type DraftDeps } from '../lib/tickets.ts';
+import { bundlesToWithdraw, changeStatus, draftWork, openChanges, submitRefusal, yourTurn, type DraftDeps } from '../lib/tickets.ts';
 import { PlanRejected } from '../lib/plan.ts';
 import { contentHash } from '../lib/hash.ts';
 import type { Bundle, ChangeContent, ChangeTicket, Series, Ticket } from '../lib/model.ts';
@@ -86,4 +86,42 @@ test('起票の署名は、AI の代理のトークンを、記録を読む前�
   const r = (await handler(event)) as { statusCode: number; body: string };
   assert.equal(r.statusCode, 403);
   assert.match(JSON.parse(r.body).error, /AI の代理のトークン/);
+});
+
+// 変更チケットの状態（決まり H、R-69）。保存した state でなく、作業、マージ、リリースから求める。
+function work(id: string, state: Ticket['state'], changeIds: string[]): Ticket {
+  return { id, type: 'work', state, title: id, createdBy: 'alice', createdAt: AT, updatedAt: AT,
+    content: { changeIds, changes: [], series: 's-1', startCommit: HEAD, plan: null, checks: [] } } as Ticket;
+}
+function carrier(type: 'merge' | 'release', id: string, state: Ticket['state'], workIds: string[]): Ticket {
+  const items = [{ series: 's-1', commit: HEAD, works: workIds.map((w) => ({ id: w, title: w, changeIds: ['C-1'] })) }];
+  const content = type === 'merge' ? { series: ['s-1'], heads: {}, base: HEAD, items } : { commit: HEAD, mergeId: 'M-1', items };
+  return { id, type, state, title: id, createdBy: 'alice', createdAt: AT, updatedAt: AT, content } as Ticket;
+}
+const statusOf = (ts: Ticket[], bundles: Bundle[] = []) => changeStatus(ts[0] as ChangeTicket, ts, bundles);
+
+test('変更チケットの状態: 作業に入る前は未着手で、入っている案の数を添える', () => {
+  const b = { status: 'active', changeIds: ['C-1'] } as Bundle;
+  assert.equal(statusOf([change('C-1', true)], [b, { ...b, status: 'withdrawn' } as Bundle]).label, '未着手（案 1 件）');
+});
+
+test('変更チケットの状態: 作業の段階から、マージ待ち、リリース待ち、完了まで進む', () => {
+  const c = change('C-1', true);
+  assert.equal(statusOf([c, work('W-1', 'draft', ['C-1'])]).label, '進行中（計画中、次は alice）');
+  assert.equal(statusOf([c, work('W-1', 'submitted', ['C-1'])]).label, '進行中（承認待ち、次は 承認者）');
+  assert.equal(statusOf([c, work('W-1', 'adopted', ['C-1'])]).stage, 'マージ待ち');
+  assert.equal(statusOf([c, work('W-1', 'adopted', ['C-1']), carrier('merge', 'M-1', 'done', ['W-1'])]).stage, 'リリース待ち');
+  const failedRelease = carrier('release', 'R-1', 'failed', ['W-1']);
+  assert.equal(statusOf([c, work('W-1', 'adopted', ['C-1']), carrier('merge', 'M-1', 'done', ['W-1']), failedRelease]).stage, 'リリース待ち');
+  const done = [c, work('W-1', 'adopted', ['C-1']), carrier('merge', 'M-1', 'done', ['W-1']), failedRelease, carrier('release', 'R-2', 'done', ['W-1'])];
+  assert.deepEqual(statusOf(done), { state: 'done', label: '完了' });
+});
+
+test('変更チケットの状態: 失敗した作業は数えず、未着手に戻る', () => {
+  assert.equal(statusOf([change('C-1', true), work('W-1', 'failed', ['C-1'])]).state, 'open');
+});
+
+test('変更チケットの状態: 作業が 2 つあれば、手前の段階と済んだ件数を出す', () => {
+  const ts = [change('C-1', true), work('W-1', 'adopted', ['C-1']), work('W-2', 'review', ['C-1']), carrier('merge', 'M-1', 'done', ['W-1']), carrier('release', 'R-1', 'done', ['W-1'])];
+  assert.equal(statusOf(ts).label, '進行中（レビュー待ち、次は alice、2 件中 1 件済み）');
 });

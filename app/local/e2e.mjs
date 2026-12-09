@@ -133,16 +133,20 @@ async function login(page, user) {
 }
 
 const tab = (page, name) => page.click(`#tabs button[data-tab="${name}"]`);
+// 画面は、見えている間 10 秒ごとに自分で取り直す（判断 29）。次の取り直しを待つ
 const refresh = async (page) => {
-  await page.click('#refresh');
-  await sleep(300);
-  await page.until('window.__gekko.S.fetchedAt');
+  const before = await page.eval('return window.__gekko.S.fetchedAt;');
+  await page.until(`window.__gekko.S.fetchedAt && window.__gekko.S.fetchedAt !== ${JSON.stringify(before)}`, 15000, '自動の取り直し');
 };
 const openTicket = async (page, id) => {
   await tab(page, 'tickets');
   await page.until(`document.querySelector('tr[data-id="${id}"]')`, 10000, `一覧の ${id}`);
   await page.click(`tr[data-id="${id}"]`);
-  await page.until(`window.__gekko.S.detail?.ticket.id === ${JSON.stringify(id)} && document.querySelector('.detail')`);
+  try {
+    await page.until(`window.__gekko.S.detail?.ticket.id === ${JSON.stringify(id)} && document.querySelector('.detail')`);
+  } catch (e) {
+    throw new Error(`${e.message}（画面の知らせ: ${await page.eval('return document.getElementById("notice").textContent;')}、開いているもの: ${await page.eval('return window.__gekko.S.detail?.ticket.id ?? null;')}）`);
+  }
 };
 const ticket = async (page, id) => (await page.state()).tickets.find((t) => t.id === id);
 
@@ -309,10 +313,16 @@ try {
   check('作業チケットの計画は、報告のエージェントの下書きから始まる（白紙から書かない）', !!s.detail.ticket.content.plan && s.detail.jobs.at(-1)?.status === 'done', s.detail.jobs.map((j) => `${j.id}:${j.status}`));
   const prepSubmit = await alice.eval('const b = document.querySelector("#prepare-submit"); return b ? b.disabled : null;');
   check('確かめていない計画の項目が残る間は、提出の準備が押せない（R-18）', prepSubmit === true, prepSubmit);
+  // 書きかけのチャットは、描き直しても残る（判断 29。確かめに答えると、取り直して描き直す）
+  await alice.eval('const ta = document.querySelector(".chat textarea"); ta.value = "書きかけ"; ta.dispatchEvent(new Event("input")); return true;');
   for (let i = 0; i < 2; i++) {
     await alice.eval('document.querySelector(".box .card:not(.answered) .opt.rec button").click(); return true;');
     await alice.until(`window.__gekko.S.detail.ticket.content.checks.filter((c) => c.answer).length === ${i + 1}`, 10000, `確かめ ${i + 1}`);
   }
+  const kept = await alice.eval('return document.querySelector(".chat textarea").value;');
+  check('取り直して描き直しても、書きかけのチャットが残る', kept === '書きかけ', kept);
+  await alice.eval('const ta = document.querySelector(".chat textarea"); ta.value = ""; ta.dispatchEvent(new Event("input")); return true;');
+  check('「最新にする」のボタンがない（判断 29）', await alice.eval('return !document.querySelector("#refresh");'));
   check('開発者は、確かめに答えるだけで提出できる', !(await alice.eval('return document.querySelector("#prepare-submit").disabled;')));
   const t4 = await chatSend(alice, '手順に、境目の試験を先に書くことを足して');
   s = await alice.state();
@@ -371,6 +381,38 @@ try {
   await signFlow(bob, 'approve');
   await waitTicketState(alice, release.id, 'done');
   check('本線を最後まで通せる（作業、採用、マージ、リリース）', true);
+  {
+    await refresh(alice);
+    const ts = (await alice.state()).tickets;
+    const done = ts.find((t) => t.id === work.content.changeIds[0]);
+    const planning = ts.filter((t) => t.type === 'change' && t.filed && ts.some((w) => w.type === 'work' && w.state === 'draft' && w.content.changeIds.includes(t.id)));
+    check('リリースが終わると、変更チケットの状態が記録から求めて「完了」になり、下書きの作業に入ったものは「進行中（計画中）」になる（R-69）',
+      done?.status?.label === '完了' && planning.length > 0 && planning.every((t) => t.status?.stage === '計画中'),
+      { done: done?.status?.label, planning: planning.map((t) => `${t.id}: ${t.status?.label}`) });
+  }
+  // リリースとマージの結果のタブ（作業の結果と同じ形）と、報告の Markdown の描画
+  {
+    await refresh(bob);
+    await openTicket(bob, release.id);
+    await bob.until('document.querySelector(\'[data-doc="result"]\')', 10000, 'リリースの結果のタブ');
+    await bob.click('[data-doc="result"]');
+    const relView = await bob.eval('const d = document.querySelector(".docbody"); return { text: d.textContent, cards: d.querySelectorAll(".card").length };');
+    await bob.shot('10-release-result');
+    check('リリースの結果のタブに、デプロイと確かめのステップ、動いているバージョンの一致が出る', relView.cards === 1 && /デプロイと確かめ/.test(relView.text) && /verify/.test(relView.text) && /リリースしたコミットと一致/.test(relView.text), relView.text.slice(0, 160));
+    await openTicket(bob, merge.id);
+    await bob.until('document.querySelector(\'[data-doc="result"]\')', 10000, 'マージの結果のタブ');
+    await bob.click('[data-doc="result"]');
+    const merText = await bob.eval('return document.querySelector(".docbody").textContent;');
+    await bob.shot('11-merge-result');
+    check('マージの結果のタブに、main を進めたコミットとマージのテストの合否が出る', /main を進めたコミット/.test(merText) && /マージのテスト/.test(merText) && /合格/.test(merText), merText.slice(0, 160));
+    await openTicket(alice, work.id);
+    await alice.until('document.querySelector(\'[data-doc="result"]\')', 10000, '作業の結果のタブ');
+    await alice.click('[data-doc="result"]');
+    const rep = await alice.eval('const r = document.querySelector(".report"); return { h: r.querySelectorAll("h3,h4").length, li: r.querySelectorAll("li").length, table: r.querySelectorAll("table td").length, code: r.querySelectorAll("code").length, strong: r.querySelectorAll("strong").length, script: document.querySelectorAll(".report script").length, injected: window.__injected === true };');
+    await alice.shot('12-work-report');
+    check('作業の報告の Markdown が、見出し、入れ子の箇条書き、表、コード、太字で描かれる', rep.h >= 2 && rep.li >= 2 && rep.table === 4 && rep.code >= 1 && rep.strong === 1, rep);
+    check('報告の中の HTML は文字のまま出て、画面のコードとして動かない', rep.script === 0 && !rep.injected, rep);
+  }
 
   // 7. 監査: 動いているバージョンから起票の署名まで辿る
   const a = await (await fetch(`${ORIGIN}/local/audit`)).json();

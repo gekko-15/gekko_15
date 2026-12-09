@@ -34,9 +34,10 @@ import { registrationOptions, verifyRegistration } from '../lib/passkey.ts';
 import { enrollmentRefusal, registrationRefusal, unusablePassword } from '../lib/login-passkey.ts';
 import { AdminSetUserPasswordCommand, CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
 import { answerCheck, PlanRejected } from '../lib/plan.ts';
-import { draftMerge, draftRelease, yourTurn, type DraftDeps } from '../lib/tickets.ts';
+import { changeStatus, draftMerge, draftRelease, yourTurn, type DraftDeps } from '../lib/tickets.ts';
 import { ticketDiffs } from '../lib/diffs.ts';
-import { nowIso, type ReleaseTicket, type WorkTicket } from '../lib/model.ts';
+import { nowIso, type Bundle, type MergeTicket, type ReleaseTicket, type Ticket, type WorkTicket } from '../lib/model.ts';
+import { readResult } from '../lib/builds.ts';
 import { bodyOf, HttpError, json, userOf, type HttpEvent, type HttpResult } from '../lib/http.ts';
 
 const REPO = process.env.REPO!;
@@ -62,7 +63,8 @@ async function route(event: HttpEvent): Promise<HttpResult> {
 
   if (method === 'GET' && path === '/me') return json(200, { user, groups, viaPasskey, passkeys: await listPasskeys(user) });
   if (method === 'GET' && path === '/tickets') {
-    const tickets = (await listTickets()).map((t) => ({ ...t, yourTurn: yourTurn(t, user, groups) }));
+    const [all, bundles] = await Promise.all([listTickets(), listBundles()]);
+    const tickets = all.map((t) => ({ ...t, yourTurn: yourTurn(t, user, groups), status: statusOf(t, all, bundles) }));
     return json(200, { tickets, at: nowIso() });
   }
   if (method === 'POST' && path === '/tickets') {
@@ -110,7 +112,8 @@ async function route(event: HttpEvent): Promise<HttpResult> {
     const t = await getTicket(id);
     if (!t) throw new HttpError(404, `チケット ${id} がない`);
     const [signatures, builds, calls, chat, jobs] = await Promise.all([listSignatures(t.id), listBuilds(t.id), listCalls(t.id), listMessages(ticketTopic(t.id)), listJobs(t.id)]);
-    return json(200, { ticket: { ...t, yourTurn: yourTurn(t, user, groups) }, signatures, builds, calls, chat, jobs, at: nowIso() });
+    const status = t.type === 'change' && t.filed ? statusOf(t, await listTickets(), await listBundles()) : undefined;
+    return json(200, { ticket: { ...t, yourTurn: yourTurn(t, user, groups), status }, signatures, builds, calls, chat, jobs, at: nowIso() });
   }
   if (m && sub === '/planjob' && method === 'POST') {
     const t = await getTicket<WorkTicket>(id);
@@ -147,11 +150,17 @@ async function route(event: HttpEvent): Promise<HttpResult> {
     return json(200, t);
   }
   if (m && sub === '/result' && method === 'GET') {
-    const t = await getTicket<WorkTicket>(id);
-    if (!t || t.type !== 'work') throw new HttpError(404, `作業チケット ${id} がない`);
-    if (!t.result) throw new HttpError(404, `作業チケット ${id} に結果がまだない`);
-    const [diff, report] = await Promise.all([getObjectText('RECORD_BUCKET', t.result.diffKey), getObjectText('RECORD_BUCKET', t.result.reportKey)]);
-    return json(200, { ticketId: t.id, diff, report, diffSha256: t.result.diffSha256, at: t.result.at });
+    const t = await getTicket(id);
+    if (!t || t.type === 'change') throw new HttpError(404, `作業、マージ、リリースのチケット ${id} がない`);
+    const builds = await buildResults(t.id);
+    if (t.type === 'work') {
+      const w = t as WorkTicket;
+      if (!w.result) return json(200, { ticketId: t.id, type: t.type, builds, failure: t.failure ?? null, at: nowIso() });
+      const [diff, report] = await Promise.all([getObjectText('RECORD_BUCKET', w.result.diffKey), getObjectText('RECORD_BUCKET', w.result.reportKey)]);
+      return json(200, { ticketId: t.id, type: t.type, diff, report, diffSha256: w.result.diffSha256, builds, failure: t.failure ?? null, at: w.result.at });
+    }
+    const outcome = t.type === 'merge' ? (t as MergeTicket).merge ?? null : (t as ReleaseTicket).release ?? null;
+    return json(200, { ticketId: t.id, type: t.type, outcome, builds, failure: t.failure ?? null, at: nowIso() });
   }
   if (m && sub === '/diff' && method === 'GET') {
     const t = await getTicket(id);
@@ -225,3 +234,20 @@ export async function handler(event: HttpEvent): Promise<HttpResult> {
     throw e;
   }
 }
+
+/** チケットのビルドと、ランナーが置いた結果（合否、ステップ、出力の末尾）。出力の末尾は、推論のトークンの形を伏せて返す。 */
+async function buildResults(ticketId: string) {
+  const list = (await listBuilds(ticketId)).sort((a, b) => a.at.localeCompare(b.at));
+  return Promise.all(list.map(async (b) => {
+    const r = b.resultKey ? await readResult(b.resultKey) : undefined;
+    const steps = Array.isArray(r?.steps) ? (r!.steps as any[]).map((s) => ({ name: String(s.step ?? s.name ?? ''), exitCode: s.exitCode ?? null, tail: maskTokens(String(s.tail ?? '')) })) : undefined;
+    return {
+      purpose: b.purpose, buildId: b.buildId, status: b.status, at: b.at,
+      result: r ? { passed: r.passed, exitCode: r.exitCode, command: r.command ?? null, runningVersion: r.runningVersion ?? null, steps, tail: maskTokens(String(r.tail ?? '')) } : null,
+    };
+  }));
+}
+/** 起票した変更チケットの状態（決まり H）。保存した state でなく、記録から求める。ほかのチケットは保存した state のまま。 */
+const statusOf = (t: Ticket, all: Ticket[], bundles: Bundle[]) => (t.type === 'change' && t.filed ? changeStatus(t, all, bundles) : undefined);
+const maskTokens = (s: string) => s.replace(/sk-ant-[A-Za-z0-9_-]+/g, 'sk-ant-…（伏せた）');
+

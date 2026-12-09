@@ -45,3 +45,20 @@ export async function readResult(resultKey: string): Promise<RunnerResult | unde
     return undefined;
   }
 }
+
+/** 流れの失敗（Step Functions の Error と Cause）から、止まったビルドと理由を読み出す。ビルドでなければ、Cause の頭を理由にする。 */
+export function describeFailure(error: { Error?: string; Cause?: string } | null | undefined): { reason: string; build?: { id: string; status: string; mode?: string; resultKey?: string } } {
+  const cause = String(error?.Cause ?? '');
+  let b: any;
+  try {
+    b = JSON.parse(cause)?.Build;
+  } catch {
+    b = undefined;
+  }
+  if (!b?.Id) return { reason: `${error?.Error ?? '失敗'}: ${cause.slice(0, 400)}`.trim() };
+  const env = Object.fromEntries(((b.Environment?.EnvironmentVariables ?? []) as { Name: string; Value: string }[]).map((v) => [v.Name, v.Value]));
+  const phase = ((b.Phases ?? []) as any[]).find((p) => p.PhaseStatus && p.PhaseStatus !== 'SUCCEEDED');
+  const where = phase ? `${phase.PhaseType} で ${phase.PhaseStatus}${phase.Contexts?.[0]?.Message ? `: ${String(phase.Contexts[0].Message).slice(0, 300)}` : ''}` : String(b.BuildStatus ?? '');
+  return { reason: `${env.MODE ?? 'ビルド'} のビルドが止まった（${where}）`, build: { id: String(b.Id), status: String(b.BuildStatus ?? 'FAILED'), mode: env.MODE, resultKey: env.RESULT_KEY } };
+}
+

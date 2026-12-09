@@ -3,7 +3,7 @@
 import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand, StopRuntimeSessionCommand } from '@aws-sdk/client-bedrock-agentcore';
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { getTicket, putBuildIndex, putRecord, putTicket } from '../lib/store.ts';
-import { readResult } from '../lib/builds.ts';
+import { readResult, describeFailure } from '../lib/builds.ts';
 import { nowIso, type BuildIndex, type ReleaseTicket, type Ticket, type WorkTicket } from '../lib/model.ts';
 
 const ssm = new SSMClient({});
@@ -106,6 +106,7 @@ const actions: Record<string, (i: Input) => Promise<unknown>> = {
     const t = await mustTicket<ReleaseTicket>(i.ticketId);
     const r = await readResult(i.resultKey);
     const rec = await putRecord('RECORD_BUCKET', 'releases', { ticketId: t.id, commit: t.content.commit, buildId: i.buildId, result: r ?? null });
+    await putBuildIndex({ ticketId: t.id, buildId: i.buildId, purpose: 'deploy', status: r?.passed ? 'SUCCEEDED' : 'FAILED', resultKey: i.resultKey, at: nowIso() });
     if (!r?.passed || r.runningVersion !== t.content.commit) throw new Error(`リリースを確かめられない（動いているバージョン: ${r?.runningVersion ?? '不明'}）`);
     t.release = { buildId: i.buildId, runningVersion: String(r.runningVersion), at: nowIso() };
     t.state = 'done';
@@ -117,8 +118,15 @@ const actions: Record<string, (i: Input) => Promise<unknown>> = {
   /** 流れが失敗したら、チケットを失敗にする。 */
   async markFailed(i) {
     const t = await mustTicket(i.ticketId);
+    // 止まったビルドを索引に載せ、理由をチケットに残す。画面の「結果」のタブが、ビルドの出力と一緒に見せる
+    const f = describeFailure(i.error);
+    if (f.build) {
+      const purpose = (['bundle', 'test', 'materialize', 'merge-test', 'deploy'] as const).find((p) => p === f.build!.mode) ?? 'test';
+      await putBuildIndex({ ticketId: t.id, buildId: f.build.id, purpose, status: f.build.status, resultKey: f.build.resultKey, at: nowIso() });
+    }
     t.state = 'failed';
     t.updatedAt = nowIso();
+    t.failure = { reason: f.reason, buildId: f.build?.id, at: t.updatedAt };
     await putTicket(t);
     await putRecord('RECORD_BUCKET', 'failures', { ticketId: t.id, error: i.error ?? null, at: t.updatedAt });
     return { state: 'failed' };

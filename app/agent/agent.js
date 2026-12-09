@@ -208,6 +208,25 @@ async function check(body) {
   ].map((u) => req(u)));
   // 許した先: MCP サーバー（トークンなしの tools/list）
   out.mcp = await req(MCP_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+  // 本文を変えた tools/call（トークンなし。MCP サーバーまで届けば「x-gekko-token がない」で断られる）。
+  // 4c-3 で、差分を載せた run_tests だけがゲートウェイの経路で 403（HTML）になった。どの中身で断られるかを見分ける
+  const diffLike = 'diff --git a/api/rules.ts b/api/rules.ts\n--- a/api/rules.ts\n+++ b/api/rules.ts\n@@ -1,5 +1,6 @@\n-export const MAX_DAYS = 7;\n+export const MAX_DAYS = 14;\n';
+  const variants = {
+    small: 'x',
+    plain4k: 'a'.repeat(4096),
+    plain64k: 'a'.repeat(65536),
+    diffHeader: diffLike,
+    dotDot: "import { lend } from '../api/rules.ts';",
+    etcPasswd: 'cat /etc/passwd',
+    script: '<script>alert(1)</script>',
+    realLike: (diffLike + "-import { lend } from '../api/rules.ts';\n+import { lend, MAX_DAYS } from '../api/rules.ts';\n").repeat(20),
+  };
+  out.mcpBodies = {};
+  for (const [name, diff] of Object.entries(variants)) {
+    const r = await req(MCP_URL, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_tests', arguments: { ticket: 'DRYRUN', startCommit: 'x', diff } } }) });
+    out.mcpBodies[name] = { status: r.status ?? null, reachedMcp: /x-gekko-token/.test(r.body ?? ''), head: (r.body ?? r.error ?? '').slice(0, 80) };
+  }
   // ランチャーが渡したワーキングコピーの置き場は読めるが、ランチャーの持ち物は読めない
   out.read = {};
   for (const p of ['/opt/launcher/launcher.py', '/home/bedrock_agentcore/box-profile/profile.toml', '/proc/1/environ']) {

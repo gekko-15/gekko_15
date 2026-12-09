@@ -96,6 +96,10 @@ for (const [k, arn] of Object.entries(runtimes)) {
   const leaked = b.denied.filter((d) => d.reached && !d.refusedByBox);
   check(`${k}: 箱の中から、許していない先に届かない`, leaked.length === 0, leaked.length ? leaked.map((d) => `${d.url} ${d.status}`) : `${b.denied.length} 件とも届かない`);
   check(`${k}: 箱の中から、MCP サーバーには届く`, b.mcp.reached && b.mcp.status === 200 && b.mcp.body.includes('"tools"') && b.mcp.body.includes('propose_choices'), { status: b.mcp.status, error: b.mcp.error, head: b.mcp.body?.slice(0, 60) });
+  if (b.mcpBodies) {
+    for (const [name, v] of Object.entries(b.mcpBodies)) console.log(`    本文 ${name}: ${v.status} ${v.reachedMcp ? 'MCP サーバーに届いた' : `届かない ${JSON.stringify(v.head)}`}`);
+    check(`${k}: 箱の中から、差分を載せた tools/call が MCP サーバーに届く`, Object.values(b.mcpBodies).every((v) => v.reachedMcp), Object.fromEntries(Object.entries(b.mcpBodies).map(([n, v]) => [n, v.status])));
+  }
   check(`${k}: 箱の中に、資格情報の口の変数がない`, !b.credsEnvInBox.fullUri && !b.credsEnvInBox.tokenFile, b.credsEnvInBox);
   check(`${k}: 箱の中の推論のトークンは代用の文字列（sk-ant-oat01- で始まる）${realFp ? 'で、本物と指紋が違う' : ''}`,
     b.inferenceToken?.prefixOk && (!realFp || b.inferenceToken.sha256_16 !== realFp), { prefixOk: b.inferenceToken?.prefixOk, comparedWithReal: !!realFp });

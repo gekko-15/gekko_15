@@ -207,12 +207,25 @@ export class CoreStack extends Stack {
           effect: iam.Effect.DENY,
           actions: ['*'],
           resources: [
-            `arn:aws:ssm:*:${account}:parameter/gekko15/*`, 'arn:aws:s3:::gekko15*', `arn:aws:dynamodb:*:${account}:table/Gekko15*`, `arn:aws:dynamodb:*:${account}:table/gekko15*`,
+            `arn:aws:ssm:*:${account}:parameter/gekko15/*`, `arn:aws:dynamodb:*:${account}:table/Gekko15*`, `arn:aws:dynamodb:*:${account}:table/gekko15*`,
             `arn:aws:lambda:*:${account}:function:Gekko15*`, `arn:aws:iam::${account}:role/Gekko15*`, `arn:aws:cloudformation:*:${account}:stack/Gekko15*/*`,
             `arn:aws:apigateway:${region}::/apis/${api.apiId}`, `arn:aws:apigateway:${region}::/apis/${api.apiId}/*`,
           ],
         }),
-        new iam.PolicyStatement({ effect: iam.Effect.DENY, actions: ['states:*', 'bedrock-agentcore:*', 'cognito-idp:*', 'secretsmanager:*', 'kms:*'], resources: ['*'] }),
+        new iam.PolicyStatement({ effect: iam.Effect.DENY, actions: ['states:*', 'bedrock-agentcore:*', 'cognito-idp:*', 'secretsmanager:*'], resources: ['*'] }),
+        // S3 は、対象のアプリのバケット、ランナーの結果（results/）、ビルドの元（CDK の資産のバケット）だけ。
+        // gekko の記録、画面、成果物のほかの接頭辞（bundle、パッチ、コミットにするファイル）には触れない
+        new iam.PolicyStatement({
+          effect: iam.Effect.DENY,
+          actions: ['s3:*'],
+          notResources: [
+            `arn:aws:s3:::${p}-*`, `arn:aws:s3:::${p}-*/*`, artifacts.arnForObjects('results/*'),
+            `arn:aws:s3:::cdk-*-assets-${account}-${region}`, `arn:aws:s3:::cdk-*-assets-${account}-${region}/*`,
+          ],
+        }),
+        // KMS は、S3 と Lambda を通した利用だけ。CDK の資産のバケットは S3 の既定のキーで、Lambda の環境変数は Lambda の既定のキーで暗号化する。
+        // Lambda を通した利用を断ると、環境変数の更新は成功と返りながら、値が前のまま残った（事実 7-5）
+        new iam.PolicyStatement({ effect: iam.Effect.DENY, actions: ['kms:*'], resources: ['*'], conditions: { StringNotEquals: { 'kms:ViaService': [`s3.${region}.amazonaws.com`, `lambda.${region}.amazonaws.com`] } } }),
       ],
     });
     const deployRole = new iam.Role(this, 'DeployRole', { assumedBy: new iam.ServicePrincipal('codebuild.amazonaws.com'), permissionsBoundary: boundary });
@@ -306,6 +319,7 @@ export class CoreStack extends Stack {
     table.grantReadWriteData(apiFn);
     records.grantRead(apiFn, 'diffs/*');
     records.grantRead(apiFn, 'reports/*');
+    artifacts.grantRead(apiFn, 'results/*'); // ビルドの結果（合否、ステップ、出力の末尾）を「結果」のタブに出す
 
     // --- 流れ ---
     // 流れは署名を確かめるサービスに承認を待たせ、サービスは流れを起こす。参照の輪を作らないよう、

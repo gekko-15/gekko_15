@@ -52,6 +52,8 @@ export interface TicketBase {
   submittedBy?: string;
   createdAt: string;
   updatedAt: string;
+  /** 流れが失敗したときの理由。止まったビルドがあれば、その ID。 */
+  failure?: { reason: string; buildId?: string; at: string };
 }
 
 /** 変更チケットの要求の文書の 4 節（R-4）と、きっかけの発言。 */

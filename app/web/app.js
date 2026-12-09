@@ -4,7 +4,8 @@
 // パスワードで入ったトークンは、初めの passkey の登録にしか使えない（R-94）。画面も登録の区画だけを出し、登録が済んだら
 // ログアウトして、passkey でログインし直してもらう。トークンは sessionStorage に置き、タブを閉じれば消える。
 // AI が書いた文（チャットの返事、計画、作業の報告、差分）を出すので、HTML として解釈させない。要素はすべて textContent で作る。
-// 進みは、画面が取りに行く（設計書 2 節）。開いたとき、操作の後、「最新にする」を押したとき。
+// 進みは、画面が取りに行く（設計書 2 節、判断 29）。開いたとき、操作の後、画面が見えている間は 10 秒ごと。
+// 取り直して中身が変わったときだけ描き直し、書きかけの文、選んだもの、スクロールの位置は保つ。
 // AI とのやり取りはすべてチャットで、返事は関数 URL から SSE で流れてくる（判断 27）。チャットの部品は 1 つで、
 // 全体の会話と、チケットのチャット（下書き、計画、尋ねる）で同じものを使う。
 
@@ -157,10 +158,47 @@ const S = {
   conv: { messages: [], summary: null }, bundles: { bundles: [], jobs: [] },
   /** 流れている返事（1 度に 1 つ）。 */ live: null,
   /** 承認の前に開いた文書（R-47）。チケットごと。 */ read: {},
+  /** 書きかけのチャット（話題ごと）。自動の取り直しで描き直しても消さない。 */ drafts: {},
+  /** 束ねる欄で選んだ変更チケットと題名。 */ pick: { ids: new Set(), title: '' },
 };
 const has = (...roles) => roles.some((g) => S.me?.groups.includes(g));
 
-async function refresh() {
+// 自動の取り直し（判断 29）。見えている間だけ、10 秒ごと。15 分操作がなければ止め、操作か表示で再開する
+const POLL_MS = 10_000;
+const IDLE_MS = 15 * 60_000;
+let lastInput = Date.now();
+let polling = false;
+/** 署名や送信の最中（passkey の確認を含む）は取り直さない。 */
+let busy = 0;
+let lastPrint = '';
+const idle = () => Date.now() - lastInput > IDLE_MS;
+async function poll() {
+  if (document.hidden || polling || busy || S.live || !S.me?.viaPasskey || !(session()?.exp > Date.now())) return;
+  if (idle()) {
+    $('fetched').textContent = `取得 ${time(S.fetchedAt)}（操作がないので自動の取り直しを止めた。操作すると再開する）`;
+    return;
+  }
+  polling = true;
+  try {
+    await refresh({ quiet: true });
+  } finally {
+    polling = false;
+  }
+}
+for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+  addEventListener(ev, () => {
+    const was = idle();
+    lastInput = Date.now();
+    if (was) poll();
+  }, { passive: true });
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+setInterval(poll, POLL_MS);
+
+/** 取り直した中身の指紋。同じなら描き直さない。 */
+const print = () => JSON.stringify([S.me, S.tickets, S.detail, S.result, S.conv, S.bundles]);
+
+async function refresh({ quiet = false } = {}) {
   try {
     const me = await api('GET', '/me');
     if (!me.viaPasskey) {
@@ -177,21 +215,34 @@ async function refresh() {
     if (bundles) S.bundles = bundles;
     // 取り直しても、同じチケットの署名の準備（チェックリストの答え）は保つ。状態が変われば、署名の欄が出し分ける
     const keepSign = S.signing;
-    if (S.detail) await loadDetail(S.detail.ticket.id, false);
+    if (S.detail) await loadDetail(openId ?? S.detail.ticket.id, false);
     if (keepSign && keepSign.ticketId === S.detail?.ticket.id) S.signing = keepSign;
     S.fetchedAt = new Date().toISOString();
-    notice('');
+    if (!quiet) notice('');
   } catch (e) {
-    notice(e.message);
+    notice(quiet ? `自動の取り直しに失敗した: ${e.message}` : e.message);
   }
+  const p = print();
+  if (quiet && p === lastPrint) {
+    $('fetched').textContent = `取得 ${time(S.fetchedAt)}`;
+    return;
+  }
+  lastPrint = p;
   render();
 }
 
+// 人が最後に開いたチケット。自動の取り直しが前のチケットを読んでいる間に別のチケットを開いても、遅れて届いた前のチケットで上書きしない
+let openId = null;
 async function loadDetail(id, draw = true) {
+  if (draw) openId = id;
+  const detail = await api('GET', `/tickets/${id}`);
+  const t = detail.ticket;
+  // 作業、マージ、リリースの結果（報告、差分、AI の外のビルド、失敗の理由）。下書きと承認待ちの間は、まだ何もない
+  const result = t.type !== 'change' && !['draft', 'submitted'].includes(t.state) ? await api('GET', `/tickets/${id}/result`) : null;
+  if (openId && id !== openId) return;
   const same = S.detail?.ticket.id === id;
-  S.detail = await api('GET', `/tickets/${id}`);
-  const t = S.detail.ticket;
-  S.result = t.type === 'work' && t.result ? await api('GET', `/tickets/${id}/result`) : null;
+  S.detail = detail;
+  S.result = result;
   if (!same) {
     S.signing = null;
     S.diff = null;
@@ -202,6 +253,7 @@ async function loadDetail(id, draw = true) {
 
 // 操作の後は、返事を出し、今の状態を取り直す
 async function act(fn, done) {
+  busy++;
   try {
     await fn();
     await refresh();
@@ -209,6 +261,8 @@ async function act(fn, done) {
   } catch (e) {
     notice(e.name === 'NotAllowedError' ? 'passkey の確認が取り消されたか、時間切れになった。もう一度押す' : e.message);
     render();
+  } finally {
+    busy--;
   }
 }
 
@@ -386,7 +440,7 @@ async function sendChat(topic, body) {
         paint();
       }
     }
-    if (!finished) live.error = '返事の途中で接続が切れた。返事はサーバーが記録に置くので、少し待って「最新にする」で取り直す';
+    if (!finished) live.error = '返事の途中で接続が切れた。返事はサーバーが記録に置くので、少し待つと自動で出る';
   } catch (e) {
     live.error = e.message;
   } finally {
@@ -443,12 +497,13 @@ function chatView(topic, messages, opts = {}) {
   const waitingCards = messages.flatMap((m) => (m.cards ?? []).map((_, ci) => `${m.id}#${ci}`)).filter((k) => !answers.has(k));
   const pending = messages.some((m) => m.status === 'pending');
   const liveHere = S.live?.topic === topic;
-  const input = h('textarea', { rows: 3, placeholder: opts.placeholder ?? '書いて送る' });
-  const blocked = waitingCards.length ? 'カードに答えてから送る（R-3）' : pending && !liveHere ? '前の発言の返事を作っている。「最新にする」で取り直す' : S.live ? '返事が流れている' : null;
+  const input = h('textarea', { rows: 3, placeholder: opts.placeholder ?? '書いて送る', 'data-keep': `chat:${topic}`, oninput: (e) => { S.drafts[topic] = e.target.value; } });
+  input.value = S.drafts[topic] ?? '';
+  const blocked = waitingCards.length ? 'カードに答えてから送る（R-3）' : pending && !liveHere ? '前の発言の返事を作っている。できたら自動で出る' : S.live ? '返事が流れている' : null;
   const items = messages.map((m) => h('div', { class: 'msg', id: `m-${topic}-${m.seq}`, 'data-seq': m.seq },
     h('div', { class: m.answerTo ? 'human answer' : 'human' },
       h('span', { class: 'muted' }, `#${m.seq}  ${m.user}  ${time(m.at)}${m.answerTo ? '  カードの答え' : ''}`), h('pre', {}, m.message)),
-    m.status === 'pending' ? (liveHere ? null : h('div', { class: 'ai muted' }, '返事を作っている。「最新にする」で取りに行く'))
+    m.status === 'pending' ? (liveHere ? null : h('div', { class: 'ai muted' }, '返事を作っている。できたら自動で出る'))
       : h('div', { class: m.status === 'error' ? 'ai ng' : 'ai' },
         h('span', { class: 'muted', title: m.token?.act ?? '' }, `AI  ${time(m.repliedAt)}${m.turns ? `  ${m.turns} ターン` : ''}${m.token?.act ? `  ${m.token.sub} の代理（${agentName(m.token.act)}、${m.token.scope}）` : ''}`),
         h('pre', {}, m.status === 'error' ? `失敗した: ${m.error}` : m.reply),
@@ -457,6 +512,7 @@ function chatView(topic, messages, opts = {}) {
     e.preventDefault();
     const text = input.value.trim();
     if (!text) return;
+    delete S.drafts[topic];
     sendChat(topic, { message: text });
   };
   return h('div', { class: 'chat' },
@@ -482,7 +538,7 @@ function summarizeOnClose() {
 // --- 描画 ---
 function showLogin(msg) {
   S.me = null;
-  $('tabs').hidden = $('refresh').hidden = $('logout').hidden = true;
+  $('tabs').hidden = $('logout').hidden = true;
   $('who').textContent = '';
   $('fetched').textContent = '';
   const name = h('input', { type: 'text', id: 'username', autocomplete: 'username', placeholder: '利用者名', value: localStorage.getItem('gekko.user') ?? '' });
@@ -506,7 +562,7 @@ function showLogin(msg) {
 
 // パスワードで入ったとき: passkey の登録だけを出す。登録が済んだら、ログアウトして passkey でログインし直してもらう
 function showEnroll() {
-  $('tabs').hidden = $('refresh').hidden = true;
+  $('tabs').hidden = true;
   $('logout').hidden = false;
   $('who').textContent = S.me.user;
   $('fetched').textContent = '';
@@ -532,7 +588,7 @@ function showEnroll() {
 
 function render() {
   if (!S.me || !S.me.viaPasskey) return;
-  $('tabs').hidden = $('refresh').hidden = $('logout').hidden = false;
+  $('tabs').hidden = $('logout').hidden = false;
   $('who').textContent = `${S.me.user}（${S.me.groups.join('、') || '役なし'}）`;
   $('fetched').textContent = S.fetchedAt ? `取得 ${time(S.fetchedAt)}` : '';
   for (const b of document.querySelectorAll('#tabs button')) {
@@ -540,20 +596,32 @@ function render() {
     b.hidden = (b.dataset.tab === 'conversation' || b.dataset.tab === 'bundles') && !has('developer');
   }
   const view = { tickets: ticketsView, conversation: conversationView, bundles: bundlesView, passkeys: passkeysView }[S.tab]();
+  // 描き直しても、スクロールの位置と、入力の欄のフォーカスとカーソルを保つ
+  const scrolls = [...document.querySelectorAll('#main pre, #main .chat')].map((e) => e.scrollTop);
+  const y = scrollY;
+  const f = document.activeElement?.dataset?.keep ? { key: document.activeElement.dataset.keep, a: document.activeElement.selectionStart, b: document.activeElement.selectionEnd } : null;
   $('main').replaceChildren(view);
+  [...document.querySelectorAll('#main pre, #main .chat')].forEach((e, i) => { if (scrolls[i]) e.scrollTop = scrolls[i]; });
+  scrollTo(0, y);
+  const el = f && document.querySelector(`[data-keep="${f.key}"]`);
+  if (el) {
+    el.focus({ preventScroll: true });
+    el.setSelectionRange?.(f.a, f.b);
+  }
 }
 
 const STATE_LABEL = { open: '未着手', draft: '下書き', submitted: '承認待ち', approved: '動いている', review: 'レビュー待ち', adopting: '採用中', adopted: '採用済み', done: '終わった', failed: '失敗した' };
 const TYPE_LABEL = { change: '変更', work: '作業', merge: 'マージ', release: 'リリース' };
 /** SPIFFE ID から、Runtime の名前（gekko15_conversation など）を取り出す。全体は title で読める。 */
 const agentName = (spiffe) => /runtime\/([^/]+)/.exec(spiffe ?? '')?.[1] ?? short(spiffe, 30);
-const stateTag = (s) => h('span', { class: `state s-${s}` }, STATE_LABEL[s] ?? s);
+// 起票した変更チケットは、API が記録から求めた状態（決まり H）を出す
+const stateTag = (s, status) => (status ? h('span', { class: `state c-${status.state}` }, status.label) : h('span', { class: `state s-${s}` }, STATE_LABEL[s] ?? s));
 
 function ticketsView() {
   // 自分の番のチケットを上に出す
   const sorted = [...S.tickets].sort((a, b) => (a.yourTurn ? 0 : 1) - (b.yourTurn ? 0 : 1));
   const rows = sorted.map((t) => h('tr', { class: S.detail?.ticket.id === t.id ? 'sel' : '', 'data-id': t.id, onclick: () => act(() => loadDetail(t.id)) },
-    h('td', { class: 'mono' }, t.id), h('td', {}, TYPE_LABEL[t.type] ?? t.type), h('td', {}, stateTag(t.state)), h('td', {}, t.title),
+    h('td', { class: 'mono' }, t.id), h('td', {}, TYPE_LABEL[t.type] ?? t.type), h('td', {}, stateTag(t.state, t.status)), h('td', {}, t.title),
     h('td', {}, t.yourTurn ? h('span', { class: 'turn' }, t.yourTurn) : '')));
   const list = h('section', { class: 'panel' },
     h('h2', {}, 'チケット'),
@@ -581,7 +649,7 @@ function detailView() {
   const cur = tabs.find((x) => x.key === S.docTab) ?? tabs[0];
   return h('section', { class: 'panel' },
     h('h2', {}, `${t.id} ${t.title}`),
-    h('p', {}, stateTag(t.state), ` ${TYPE_LABEL[t.type]}チケット。作った人 ${t.createdBy}${t.createdVia ? `（AI の代理: ${short(t.createdVia.replace(/^spiffe:\/\/[^/]+/, 'spiffe://…'), 60)}）` : ''}、${time(t.createdAt)}`,
+    h('p', {}, stateTag(t.state, t.status), ` ${TYPE_LABEL[t.type]}チケット。作った人 ${t.createdBy}${t.createdVia ? `（AI の代理: ${short(t.createdVia.replace(/^spiffe:\/\/[^/]+/, 'spiffe://…'), 60)}）` : ''}、${time(t.createdAt)}`,
       t.yourTurn ? h('span', { class: 'turn' }, ` あなたの番: ${t.yourTurn}`) : ''),
     h('div', { class: 'detail' },
       h('div', { class: 'ops' }, opsView(t)),
@@ -603,11 +671,12 @@ function docTabs(t) {
       tabs.push({ key: 'agent', label: 'エージェントの指示', view: () => readDoc(t, 'agent') });
       tabs.push({ key: 'claude', label: '出発の CLAUDE.md', view: () => readDoc(t, 'claude') });
     }
-    if (S.result) tabs.push({ key: 'result', label: '作業の結果', view: () => resultDoc() });
+    if (S.result && (S.result.report !== undefined || S.result.builds?.length || S.result.failure)) tabs.push({ key: 'result', label: '作業の結果', view: () => resultDoc(t) });
   }
   if (t.type === 'merge' || t.type === 'release') {
     tabs.push({ key: 'content', label: t.type === 'merge' ? 'マージの内容' : 'リリースの内容', view: () => mergeDoc(t) });
     tabs.push({ key: 'diff', label: '差分', view: () => diffDoc(t) });
+    if (S.result) tabs.push({ key: 'result', label: t.type === 'merge' ? 'マージの結果' : 'リリースの結果', view: () => resultDoc(t) });
   }
   tabs.push({ key: 'record', label: '署名と記録', view: () => recordDoc(t) });
   return tabs;
@@ -625,7 +694,7 @@ function changeDoc(t) {
 
 function planDoc(t) {
   const p = t.content.plan;
-  if (!p) return h('p', { class: 'muted' }, '計画は、AI の仕事が下書きする。下書きができたら、「最新にする」で取り直す。');
+  if (!p) return h('p', { class: 'muted' }, '計画は、AI の仕事が下書きする。下書きができたら、自動で出る。');
   const answered = new Map((t.content.checks ?? []).filter((c) => c.answer).map((c) => [c.section, c]));
   return h('div', {},
     Object.entries(PLAN_LABEL).map(([k, l]) => field(l, h('div', {},
@@ -634,10 +703,145 @@ function planDoc(t) {
     p.notes ? field('補足', h('pre', {}, p.notes)) : null);
 }
 
-function resultDoc() {
-  return h('div', {},
-    h('h3', { class: 'ai' }, '作業の報告（AI が書いた）'), h('pre', { class: 'ai' }, S.result.report),
-    h('h3', {}, `差分（sha256 ${short(S.result.diffSha256, 16)}）`), h('pre', { class: 'diff' }, S.result.diff || '（変更なし）'));
+const mono = (v) => h('span', { class: 'mono' }, v ?? '');
+const PURPOSE_LABEL = { test: '作業の中のテスト', 'merge-test': 'マージのテスト', deploy: 'デプロイと確かめ', bundle: 'ワーキングコピーの bundle', materialize: '採用のコミットのファイル' };
+
+/** 作業、マージ、リリースの結果。どれも同じ形で、失敗の理由、結末、AI の報告、AI の外のビルド、差分の順に描く。 */
+function resultDoc(t) {
+  const r = S.result;
+  const failed = t.state === 'failed'
+    ? h('div', { class: 'box' }, h('h3', { class: 'ng' }, '失敗した'),
+      r.failure ? [h('p', {}, r.failure.reason), r.failure.buildId ? field('止まったビルド', mono(r.failure.buildId)) : null, field('時刻', time(r.failure.at))]
+        : h('p', { class: 'muted' }, '失敗の理由は記録していない（理由を残すようにした版より前に失敗した）'))
+    : null;
+  let outcome = null;
+  if (t.type === 'merge' && r.outcome) {
+    outcome = h('div', {}, field('main を進めたコミット', mono(r.outcome.commit)), field('進める前の main', mono(r.outcome.mainBefore)),
+      field('マージのブランチ', mono(r.outcome.branch)), field('合否の根拠のビルド', mono(r.outcome.buildId)));
+  }
+  if (t.type === 'release' && r.outcome) {
+    const same = r.outcome.runningVersion === t.content.commit;
+    outcome = h('div', {}, field('動いているバージョン', h('span', {}, mono(r.outcome.runningVersion), h('span', { class: same ? 'ok' : 'ng' }, same ? '  リリースしたコミットと一致' : '  リリースしたコミットと違う'))),
+      field('デプロイのビルド', mono(r.outcome.buildId)), field('終わった時刻', time(r.outcome.at)));
+  }
+  const report = r.report !== undefined
+    ? [h('h3', { class: 'ai' }, '作業の報告（AI が書いた）'), h('div', { class: 'ai report' }, md(r.report)), h('details', {}, h('summary', {}, '元の Markdown'), h('pre', {}, r.report))]
+    : null;
+  const builds = r.builds?.length ? [h('h3', {}, 'ビルド（AI の外で走らせた）'), r.builds.map(buildView)]
+    : h('p', { class: 'muted' }, t.type === 'work' ? 'AI の外のテストのビルドはない（作業の AI がテストを頼まなかったか、頼みが届かなかった）' : 'ビルドの記録はない');
+  const diff = r.diff !== undefined ? [h('h3', {}, `差分（sha256 ${short(r.diffSha256, 16)}）`), h('pre', { class: 'diff' }, r.diff || '（変更なし）')] : null;
+  return h('div', {}, failed, outcome, report, builds, diff);
+}
+
+function buildView(b) {
+  const r = b.result;
+  const passed = r ? r.passed : b.status === 'SUCCEEDED';
+  return h('div', { class: 'card' },
+    h('p', { class: 'q' }, h('span', { class: passed ? 'ok' : 'ng' }, passed ? '合格' : '不合格'), `  ${PURPOSE_LABEL[b.purpose] ?? b.purpose}  `, mono(b.buildId), `  ${time(b.at)}`),
+    r?.command ? field('コマンド', mono(r.command)) : null,
+    r?.steps ? r.steps.map((s) => field(`${s.exitCode === 0 ? '✔' : '✘'} ${s.name}`, h('pre', {}, s.tail || '（出力なし）'))) : null,
+    r?.runningVersion ? field('動いているバージョン', mono(r.runningVersion)) : null,
+    r && !r.steps && r.tail ? h('pre', {}, r.tail) : null,
+    r ? null : h('p', { class: 'muted' }, 'ランナーの結果はない（ビルドの元を読む前に止まったなど）'));
+}
+
+/** Markdown を、HTML を使わずに部品で描く（AI の書いた文を、画面のコードとして動かさないため）。
+ *  見出し、段落、箇条書き（字下げで入れ子）、番号つきの箇条書き、引用、コードの区切り、表、太字、コード、リンクの文字を扱う。 */
+function md(src) {
+  const lines = String(src ?? '').replace(/\r\n/g, '\n').split('\n');
+  const isItem = (x) => /^\s*([-*]|\d+\.)\s+/.test(x);
+  const isRow = (x) => /^\s*\|.*\|\s*$/.test(x);
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^\s*```/.test(l)) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      out.push(h('pre', {}, buf.join('\n')));
+      continue;
+    }
+    const hm = /^(#{1,6})\s+(.*)$/.exec(l);
+    if (hm) {
+      out.push(h(`h${Math.min(6, hm[1].length + 2)}`, {}, mdInline(hm[2])));
+      i++;
+      continue;
+    }
+    if (isRow(l) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      const cells = (x) => x.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      const head = cells(l);
+      const body = [];
+      i += 2;
+      while (i < lines.length && isRow(lines[i])) body.push(cells(lines[i++]));
+      out.push(h('table', { class: 'md' }, h('thead', {}, h('tr', {}, head.map((c) => h('th', {}, mdInline(c))))), h('tbody', {}, body.map((r) => h('tr', {}, r.map((c) => h('td', {}, mdInline(c))))))));
+      continue;
+    }
+    if (isItem(l)) {
+      const [node, next] = mdList(lines, i);
+      out.push(node);
+      i = next;
+      continue;
+    }
+    if (/^>\s?/.test(l)) {
+      const buf = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ''));
+      out.push(h('blockquote', {}, md(buf.join('\n'))));
+      continue;
+    }
+    if (!l.trim()) {
+      i++;
+      continue;
+    }
+    const buf = [lines[i++]];
+    while (i < lines.length && lines[i].trim() && !isItem(lines[i]) && !/^(#{1,6}\s|\s*```|>)/.test(lines[i]) && !isRow(lines[i])) buf.push(lines[i++]);
+    out.push(h('p', {}, mdInline(buf.join(' '))));
+  }
+  return h('div', { class: 'md' }, out);
+}
+
+function mdList(lines, start) {
+  const indent = (x) => /^\s*/.exec(x)[0].length;
+  const base = indent(lines[start]);
+  const ordered = /^\s*\d+\./.test(lines[start]);
+  const items = [];
+  let i = start;
+  while (i < lines.length) {
+    const l = lines[i];
+    const m = /^\s*([-*]|\d+\.)\s+(.*)$/.exec(l);
+    if (!l.trim()) {
+      if (i + 1 < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i + 1]) && indent(lines[i + 1]) >= base) { i++; continue; }
+      break;
+    }
+    const ind = indent(l);
+    if (m && ind === base) { items.push({ text: m[2], kids: [] }); i++; continue; }
+    if (m && ind > base && items.length) { const [node, next] = mdList(lines, i); items.at(-1).kids.push(node); i = next; continue; }
+    if (!m && ind > base && items.length) { items.at(-1).text += ` ${l.trim()}`; i++; continue; }
+    break;
+  }
+  return [h(ordered ? 'ol' : 'ul', {}, items.map((it) => h('li', {}, mdInline(it.text), it.kids))), i];
+}
+
+/** 行の中: `コード`、**太字**、[文字](URL)。リンクは押せる形にせず、文字と、title に URL を出す。 */
+function mdInline(s) {
+  const parts = [];
+  const re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\([^)\s]+\))/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(s))) {
+    if (m.index > last) parts.push(s.slice(last, m.index));
+    const t = m[0];
+    if (t.startsWith('`')) parts.push(h('code', {}, t.slice(1, -1)));
+    else if (t.startsWith('**')) parts.push(h('strong', {}, mdInline(t.slice(2, -2))));
+    else {
+      const lm = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(t);
+      parts.push(h('span', { class: 'mdlink', title: lm[2] }, lm[1]));
+    }
+    last = re.lastIndex;
+  }
+  if (last < s.length) parts.push(s.slice(last));
+  return parts;
 }
 
 function mergeDoc(t) {
@@ -730,7 +934,7 @@ function jobView(t) {
   const retry = last.status === 'failed' && t.createdBy === S.me.user && t.state === 'draft'
     ? h('button', { type: 'button', onclick: () => act(() => api('POST', `/tickets/${t.id}/planjob`), '計画の下書きを頼み直した') }, '計画の下書きを頼み直す') : null;
   return h('div', { class: `box ${last.status === 'failed' ? 'ngbox' : 'aibox'}` },
-    h('p', {}, last.status === 'failed' ? `計画の下書きの仕事が失敗した: ${last.error ?? ''}` : `AI が計画を下書きしている（${last.status === 'running' ? '動いている' : '積んだ'}）。「最新にする」で取り直す`),
+    h('p', {}, last.status === 'failed' ? `計画の下書きの仕事が失敗した: ${last.error ?? ''}` : `AI が計画を下書きしている（${last.status === 'running' ? '動いている' : '積んだ'}）。できたら自動で出る`),
     retry);
 }
 
@@ -792,7 +996,7 @@ function signView(t) {
 }
 
 function releaseForm(t) {
-  if (t.type === 'merge' && t.state === 'done' && has('librarian', 'developer') && !S.tickets.some((x) => x.type === 'release' && x.content.mergeId === t.id)) {
+  if (t.type === 'merge' && t.state === 'done' && has('librarian', 'developer') && !S.tickets.some((x) => x.type === 'release' && x.content.mergeId === t.id && x.state !== 'failed')) {
     return h('div', { class: 'box' }, h('button', { type: 'button', id: 'draft-release', onclick: () => act(() => api('POST', '/tickets', { type: 'release', mergeId: t.id }), 'リリースチケットを下書きした') }, 'このマージのリリースチケットを下書きする'));
   }
   return null;
@@ -831,12 +1035,15 @@ function summaryView() {
 
 // --- 束ねる（判断 26。案の採用、一覧で選ぶ。会話のカードは会話のタブ） ---
 function bundlesView() {
-  const open = S.tickets.filter((t) => t.type === 'change' && t.state === 'open');
-  const picked = new Set();
-  const title = h('input', { type: 'text', placeholder: '作業チケットの題名（空なら変更チケットの題名から作る）' });
-  const pickForm = h('form', { class: 'box', onsubmit: (e) => { e.preventDefault(); act(() => api('POST', '/work', { changeIds: [...picked], title: title.value || undefined }), '作業チケットを作った。計画は AI の仕事が下書きする'); } },
+  const open = S.tickets.filter((t) => t.type === 'change' && t.status?.state === 'open');
+  // 選んだものは S に置き、自動の取り直しで描き直しても保つ。起票の取り消しなどで一覧から消えたものは外す
+  const picked = S.pick.ids;
+  for (const id of [...picked]) if (!open.some((t) => t.id === id)) picked.delete(id);
+  const title = h('input', { type: 'text', placeholder: '作業チケットの題名（空なら変更チケットの題名から作る）', 'data-keep': 'bundle-title', oninput: (e) => { S.pick.title = e.target.value; } });
+  title.value = S.pick.title;
+  const pickForm = h('form', { class: 'box', onsubmit: (e) => { e.preventDefault(); act(async () => { await api('POST', '/work', { changeIds: [...picked], title: title.value || undefined }); S.pick = { ids: new Set(), title: '' }; }, '作業チケットを作った。計画は AI の仕事が下書きする'); } },
     h('h3', {}, '一覧で選んで束ねる'),
-    open.length ? open.map((t) => h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-change': t.id, onchange: (e) => (e.target.checked ? picked.add(t.id) : picked.delete(t.id)) }), `${t.id} ${t.title}`))
+    open.length ? open.map((t) => h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-change': t.id, checked: picked.has(t.id), onchange: (e) => (e.target.checked ? picked.add(t.id) : picked.delete(t.id)) }), `${t.id} ${t.title}`))
       : h('p', { class: 'muted' }, '起票した未着手の変更チケットはない'),
     title,
     h('button', { type: 'submit', class: 'primary', disabled: !open.length }, '作業チケットを作る'));
@@ -847,7 +1054,7 @@ function bundlesView() {
   const proposals = h('section', { class: 'panel' },
     h('h2', {}, '束ね方の案'),
     h('p', { class: 'muted' }, 'AI の仕事が、起票した未着手の変更チケットから案を出す（5 つまで）。案は、作業チケットができると取り下げになる。'),
-    h('button', { type: 'button', id: 'request-bundles', disabled: running, onclick: () => act(() => api('POST', '/bundles/request'), '束ね方の案を頼んだ。「最新にする」で取り直す') }, running ? '案を作っている' : '案を頼む'),
+    h('button', { type: 'button', id: 'request-bundles', disabled: running, onclick: () => act(() => api('POST', '/bundles/request'), '束ね方の案を頼んだ。案ができたら自動で出る') }, running ? '案を作っている' : '案を頼む'),
     jobs.length ? h('p', { class: 'muted' }, `最後の仕事: ${jobs.at(-1).status}${jobs.at(-1).note ? `（${jobs.at(-1).note}）` : ''}${jobs.at(-1).error ? `（${jobs.at(-1).error}）` : ''}  ${time(jobs.at(-1).at)}`) : null,
     active.length ? active.map((b) => h('div', { class: 'card', 'data-bundle': b.id },
       h('p', { class: 'q' }, `${b.id}  ${b.viewpoint}`),
@@ -868,7 +1075,6 @@ function passkeysView() {
 }
 
 // --- 始める ---
-$('refresh').addEventListener('click', refresh);
 $('logout').addEventListener('click', logout);
 for (const b of document.querySelectorAll('#tabs button')) {
   b.addEventListener('click', () => {

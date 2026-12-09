@@ -167,7 +167,7 @@ async function resume(flow: string, ticketId: string) {
     // bundle、作業の AI、テスト、結果を置く（本物は CodeBuild と作業の Runtime と MCP の put_result）
     t.bundle = { key: `bundles/${t.id}.bundle`, sha256: sha(`bundle-${t.id}`), buildId: `local-bundle-${t.id}` };
     const diff = await store.putRecord('RECORD_BUCKET', 'diffs', 'diff --git a/src/loans.js b/src/loans.js\n-const MAX_DAYS = 7;\n+const MAX_DAYS = 14;\n');
-    const report = await store.putRecord('RECORD_BUCKET', 'reports', '上限の定数を 14 にし、10 日と 15 日の境目の試験を足した。run_tests は通った。');
+    const report = await store.putRecord('RECORD_BUCKET', 'reports', '# 作業の報告\n\n## 変えたこと\n- `src/loans.js`: 上限の定数を **14** にした\n  - 10 日と 15 日の境目の試験を足した\n\n## テストの結果\n| 試験 | 結果 |\n|---|---|\n| 10 日 | 201 |\n| 15 日 | 400 |\n\n<script>window.__injected = true</script>\n');
     t.result = { diffKey: diff.key, diffSha256: diff.sha256, reportKey: report.key, at };
     await store.putBuildIndex({ ticketId: t.id, buildId: `local-test-${t.id}`, purpose: 'test', status: 'SUCCEEDED', at } as any);
     t.state = 'review';
@@ -180,12 +180,20 @@ async function resume(flow: string, ticketId: string) {
     t.updatedAt = at;
     await store.putTicket(t, 'approved');
     await store.putRecord('RECORD_BUCKET', 'merges', { ticketId: t.id, ...t.merge });
+    // マージのテストのビルドと、ランナーの結果（本物は CodeBuild が成果物のバケットの results/ に置く）
+    const mr = await store.putRecord('ARTIFACT_BUCKET', 'results', { mode: 'merge-test', passed: true, exitCode: 0, command: 'scripts/test.sh', tail: 'tests 12 / pass 12 / fail 0' });
+    await store.putBuildIndex({ ticketId: t.id, buildId: t.merge.buildId, purpose: 'merge-test', status: 'SUCCEEDED', resultKey: mr.key, at } as any);
   } else if (flow === 'release') {
     t.release = { buildId: `local-release-${t.id}`, runningVersion: t.content.commit, at };
     t.state = 'done';
     t.updatedAt = at;
     await store.putTicket(t, 'approved');
     await store.putRecord('RECORD_BUCKET', 'releases', { ticketId: t.id, commit: t.content.commit, result: { passed: true, runningVersion: t.content.commit } });
+    const rr = await store.putRecord('ARTIFACT_BUCKET', 'results', {
+      mode: 'deploy', passed: true, exitCode: 0, commit: t.content.commit, runningVersion: t.content.commit, tail: t.content.commit,
+      steps: [{ step: 'deploy', command: 'scripts/deploy.sh', exitCode: 0, tail: 'デプロイした' }, { step: 'verify', command: 'scripts/smoke.sh', exitCode: 0, tail: '[合格] 動いているコミット\n[合格] 貸す' }],
+    });
+    await store.putBuildIndex({ ticketId: t.id, buildId: t.release.buildId, purpose: 'deploy', status: 'SUCCEEDED', resultKey: rr.key, at } as any);
     runningVersion = t.content.commit;
   }
   console.log(JSON.stringify({ msg: 'local flow done', flow, ticketId }));

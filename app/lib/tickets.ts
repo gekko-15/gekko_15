@@ -163,3 +163,50 @@ export function yourTurn(t: Ticket, user: string, groups: readonly string[]): st
   if (t.type === 'work' && t.state === 'review' && t.createdBy === user && has('developer')) return '採用する';
   return undefined;
 }
+
+/** 変更チケットの状態（決まり H、R-69）。保存した state でなく、作業、マージ、リリースのチケットから求める。 */
+export interface ChangeStatus {
+  state: 'open' | 'progress' | 'done';
+  /** 画面の表示。例: 「未着手（案 2 件）」「進行中（リリース待ち、次は alice）」「完了」 */
+  label: string;
+  stage?: '計画中' | '承認待ち' | '作業中' | 'レビュー待ち' | 'マージ待ち' | 'リリース待ち';
+  next?: string;
+}
+
+const WORK_STAGE: Partial<Record<WorkTicket['state'], NonNullable<ChangeStatus['stage']>>> = {
+  draft: '計画中', submitted: '承認待ち', approved: '作業中', review: 'レビュー待ち', adopting: 'レビュー待ち',
+};
+const STAGE_ORDER = ['計画中', '承認待ち', '作業中', 'レビュー待ち', 'マージ待ち', 'リリース待ち'] as const;
+
+/**
+ * 起票した変更チケットの状態を求める。失敗した（捨てた）作業チケットは数えない。
+ * 入っている作業のうち、いちばん手前の段階を出す。採用した結果がすべて終わったリリースに入っていれば完了。
+ */
+export function changeStatus(change: ChangeTicket, tickets: Ticket[], bundles: Bundle[]): ChangeStatus {
+  const works = tickets.filter((t): t is WorkTicket => t.type === 'work' && live(t) && t.content.changeIds.includes(change.id));
+  if (!works.length) {
+    const n = bundles.filter((b) => b.status === 'active' && b.changeIds.includes(change.id)).length;
+    return { state: 'open', label: n ? `未着手（案 ${n} 件）` : '未着手' };
+  }
+  const inDone = (type: 'merge' | 'release', workId: string) =>
+    tickets.some((t) => t.type === type && t.state === 'done' && t.content.items.some((i) => i.works.some((w) => w.id === workId)));
+  // 段階を進めている途中のマージかリリースのチケット（次に動く人を決める）
+  const pending = (type: 'merge' | 'release', workId: string) =>
+    tickets.find((t): t is MergeTicket | ReleaseTicket => t.type === type && !['done', 'failed'].includes(t.state) && t.content.items.some((i) => i.works.some((w) => w.id === workId)));
+  const each = works.map((w): { stage: NonNullable<ChangeStatus['stage']>; next: string } | null => {
+    if (w.state !== 'adopted') {
+      const stage = WORK_STAGE[w.state] ?? '作業中';
+      return { stage, next: stage === '承認待ち' ? '承認者' : stage === '作業中' || w.state === 'adopting' ? 'システム' : w.createdBy };
+    }
+    if (inDone('release', w.id)) return null;
+    const type = inDone('merge', w.id) ? 'release' : 'merge';
+    const p = pending(type, w.id);
+    const next = !p || p.state === 'draft' ? (p?.createdBy ?? w.createdBy) : p.state === 'submitted' ? '承認者' : 'システム';
+    return { stage: type === 'merge' ? 'マージ待ち' : 'リリース待ち', next };
+  });
+  const left = each.filter((x) => x !== null);
+  if (!left.length) return { state: 'done', label: '完了' };
+  const first = left.sort((a, b) => STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage))[0];
+  const count = works.length > 1 ? `、${works.length} 件中 ${works.length - left.length} 件済み` : '';
+  return { state: 'progress', label: `進行中（${first.stage}、次は ${first.next}${count}）`, stage: first.stage, next: first.next };
+}

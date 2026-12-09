@@ -5,7 +5,8 @@
 //      どこか 1 つの部品が溜めれば、断片は終わりにまとめて届く。受け手で測るので、Runtime から Lambda と、関数 URL から受け手の両方を見る
 //   2. 閉じても残る: 2 つ目の頼みで、最初の断片が届いたら接続を切る。3 分以内に、その発言の返事が記録に置かれ（done）、
 //      切るまでに届いた本文より長い
-// alice の全体の会話に、確かめの発言が 2 つ残る。消さない（記録は会話の一部として残す）。
+// 終わったら、確かめが alice の全体の会話に足した記録（発言、まとめ、送信中の印）を消す。前からあった記録は残す。
+// 前からあったまとめは、確かめの発言で更新されることがある（3 ターンごと）。本線を通す前は、会話が空のときに流す。
 // 画面の alice のトークンを貼る（scripts/paste-token.mjs）。トークンは、画面にもファイルにも出さない。
 // 1 回の費用: 推論 2 回（サブスクリプション）と、Lambda と Runtime の数分。
 // 使い方（app/ で）: node scripts/check-chat.mjs
@@ -20,6 +21,11 @@ const check = (name, ok, got) => {
   if (!ok) failed++;
   console.log(`[${ok ? '合格' : '不合格'}] ${name}${got === undefined ? '' : `: ${JSON.stringify(got)}`}`);
 };
+
+// 確かめの前からある alice の会話の記録。終わったら、これ以外を消す
+const convKeys = () => aws('dynamodb', 'query', '--table-name', core.TableName, '--key-condition-expression', 'pk = :p',
+  '--expression-attribute-values', JSON.stringify({ ':p': { S: 'CONV#alice' } }), '--projection-expression', 'sk').Items.map((i) => i.sk.S);
+const before = new Set(convKeys());
 
 const token = await askToken('alice', core.PasskeyClientId);
 const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
@@ -79,6 +85,13 @@ while (accepted && Date.now() - t0 < 180_000) {
 }
 check('最初の本文で接続を切っても、返事が最後まで作られて記録に置かれる（R-108）', !!msg && msg.status === 'done' && (msg.reply ?? '').length > gotBeforeClose.length,
   { closedAfterMs: b.events.at(-1)?.ms, charsBeforeClose: gotBeforeClose.length, status: msg?.status, replyChars: msg?.reply?.length, waitedSec: Math.round((Date.now() - t0) / 1000) });
+
+// 片付け: 確かめが足した記録だけを消す
+const added = convKeys().filter((sk) => !before.has(sk));
+for (const sk of added) {
+  execFileSync('aws', ['dynamodb', 'delete-item', '--region', REGION, '--table-name', core.TableName, '--key', JSON.stringify({ pk: { S: 'CONV#alice' }, sk: { S: sk } })]);
+}
+console.log(`  片付け: alice の会話から、確かめが足した記録を ${added.length} 件消した`);
 
 console.log(failed ? `\n不合格 ${failed} 件` : '\nすべて合格');
 process.exit(failed ? 1 : 0);
