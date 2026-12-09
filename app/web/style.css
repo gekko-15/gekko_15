@@ -1,4 +1,4 @@
-/* gekko の最小の画面。色の決まりはモック（mock/mock.css）に合わせ、ここで新しく書く。
+/* gekko の画面。色の決まりはモック（mock/mock.css）に合わせ、ここで新しく書く。
    署名（人の判断）はマゼンタ、AI が書いたものは紫、人の番は琥珀、拒否と失敗は赤。 */
 :root {
   color-scheme: dark;
@@ -79,3 +79,34 @@ pre.ai, pre.diff { background: var(--surface); padding: 8px; max-height: 420px; 
 .msg { border-bottom: 1px solid var(--rule); padding: 8px 0; display: grid; gap: 6px; }
 .msg .ai { border-left: 3px solid var(--ai); padding-left: 8px; color: var(--ai); }
 .msg .ai.ng { border-left-color: var(--ng); color: var(--ng); }
+
+/* チケットの画面: 左に操作、右に文書のタブ */
+.stack-gap { display: grid; gap: 16px; }
+.detail { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .detail { grid-template-columns: 1fr; } }
+.doctabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--rule); padding-bottom: 6px; margin-bottom: 8px; }
+.doctabs button.on { background: var(--accent); color: var(--on); }
+pre.doctext { background: var(--surface); padding: 8px; max-height: 480px; overflow: auto; }
+.turn { color: var(--wait); }
+.wait { color: var(--wait); margin: 0; }
+.ok { color: var(--accent); }
+.box.aibox { border-color: var(--ai); background: var(--ai-soft); }
+.box.ngbox { border-color: var(--ng); background: var(--ng-soft); }
+
+/* チャットとカード */
+.chat { display: grid; gap: 4px; }
+.msg .human.answer pre { color: var(--accent); }
+.msg.live .ai { border-left-style: dashed; }
+.card { border: 1px solid var(--ai); padding: 8px; margin-top: 6px; display: grid; gap: 4px; color: var(--ink); }
+.card.answered { opacity: .75; border-style: dashed; }
+.card .q { margin: 0; font-weight: bold; }
+.opt { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: baseline; }
+.opt .reason { grid-column: 1 / -1; font-size: 12px; }
+.opt.chosen .label { color: var(--accent); }
+.rec-mark { font-size: 11px; border: 1px solid var(--wait); color: var(--wait); padding: 0 4px; }
+
+/* まとめ */
+.summary .sec ul { margin: 0; padding-left: 18px; }
+.summary .sec li { margin: 2px 0; }
+a.src { color: var(--ai); margin-right: 4px; font-size: 12px; }
+button.mini { font-size: 11px; padding: 0 6px; margin-left: 4px; }

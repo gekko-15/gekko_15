@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["lib", "test", "functions", "runner", "scripts"]
+  "include": ["lib", "test", "functions", "runner", "scripts", "local", "infra/agent-manifest.ts"]
 }

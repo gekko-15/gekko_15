@@ -1,6 +1,7 @@
 // gekko の中核（段階 4b-3）。記録、人のログイン、署名を確かめるサービス、IdP、MCP サーバー、アプリの API、
 // 流れ、CodeBuild、コミットとマージのサービス、画面の配信を作る。エージェント（Runtime と Box）は別のスタック（4b-5）。
 // どの部品も使った分だけの課金で、月額の固定費がかかる部品を置かない（判断 4）。
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CfnOutput, CustomResource, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
@@ -24,6 +25,7 @@ import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import { Provider } from 'aws-cdk-lib/custom-resources';
+import { AGENT_MANIFEST } from './agent-manifest.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -351,7 +353,10 @@ export class CoreStack extends Stack {
       destinationBucket: web,
       sources: [
         s3deploy.Source.asset(path.join(ROOT, 'web')),
-        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, chatUrl: chatUrl.url, clientId: client.userPoolClientId, passkeyClientId: passkeyClient.userPoolClientId, loginDomain: domain.baseUrl(), region }),
+        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, chatUrl: chatUrl.url, clientId: client.userPoolClientId, passkeyClientId: passkeyClient.userPoolClientId, loginDomain: domain.baseUrl(), region, repo: props.repo }),
+        // 承認の前に読む、作業のエージェントの指示とバージョンの中身（R-47）。イメージに入れる指示と同じファイルを置く
+        s3deploy.Source.data('agent/work.md', fs.readFileSync(path.join(ROOT, 'agent/instructions/work.md'), 'utf8')),
+        s3deploy.Source.jsonData('agent/manifest.json', AGENT_MANIFEST),
       ],
       distribution: cdn,
       distributionPaths: ['/*'],

@@ -1,5 +1,6 @@
 // 画面の確かめ（段階 4b-6、計画の 7 節）。中核のスタックをデプロイした後に流す。パスワードは要らない。
-//   1. 配信の URL で、画面のファイルと config.json が取れ、config.json の値がスタックの出力と一致する
+//   1. 配信の URL で、画面のファイルと config.json が取れ、config.json の値がスタックの出力と一致する。
+//      承認の前に読む、作業のエージェントの指示とバージョンの中身（R-47）も配られている
 //   2. トークンなしの会話と結果の読み出しを、アプリの API が拒む（401）。チャットの関数 URL も、トークンなしを拒む（401）
 //   3. ブラウザーが画面の origin からアプリの API とチャットの関数 URL を呼べる（CORS の事前の問い合わせ）
 //   4. 管理されたログインの入口が、画面の戻り先と PKCE を受け付ける
@@ -11,6 +12,7 @@
 // 使い方: node scripts/check-web.mjs
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const REGION = 'ap-northeast-1';
 const aws = (...args) => JSON.parse(execFileSync('aws', [...args, '--region', REGION, '--output', 'json'], { encoding: 'utf8', maxBuffer: 32 << 20 }) || 'null');
@@ -28,7 +30,11 @@ for (const f of ['', 'app.js', 'style.css']) {
   check(`画面の ${f || 'index.html'} が取れる`, r.status === 200, r.status);
 }
 const cfg = await (await fetch(`${origin}/config.json`, { cache: 'no-store' })).json().catch(() => ({}));
-check('config.json の値がスタックの出力と一致する', cfg.apiUrl === out.ApiUrl && cfg.chatUrl === out.ChatUrl && cfg.clientId === out.UserPoolClientId && cfg.loginDomain === out.LoginDomain && cfg.passkeyClientId === out.PasskeyClientId && cfg.region === REGION, Object.keys(cfg));
+check('config.json の値がスタックの出力と一致する', cfg.apiUrl === out.ApiUrl && cfg.chatUrl === out.ChatUrl && cfg.clientId === out.UserPoolClientId && cfg.loginDomain === out.LoginDomain && cfg.passkeyClientId === out.PasskeyClientId && cfg.region === REGION && /^[^/]+\/[^/]+$/.test(cfg.repo ?? ''), Object.keys(cfg));
+// 承認の前に読む、作業のエージェントの指示とバージョンの中身（R-47）。イメージに入れた指示と同じものが配られている
+const served = await (await fetch(`${origin}/agent/work.md`, { cache: 'no-store' })).text().catch(() => '');
+const manifest = await (await fetch(`${origin}/agent/manifest.json`, { cache: 'no-store' })).json().catch(() => ({}));
+check('画面から、作業のエージェントの指示とバージョンの中身を読める（R-47）', served === readFileSync(new URL('../agent/instructions/work.md', import.meta.url), 'utf8') && Array.isArray(manifest.tools), { chars: served.length, tools: manifest.tools?.length });
 
 // 2. トークンなしの拒否
 for (const [method, path] of [['GET', '/api/conversation'], ['POST', '/api/conversation/wrong'], ['GET', '/api/tickets/W-1/result']]) {
