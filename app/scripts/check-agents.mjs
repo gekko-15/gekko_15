@@ -28,7 +28,7 @@ const check = (name, ok, got) => {
 
 // 1. Runtime と登録
 const control = new BedrockAgentCoreControlClient({ region: REGION });
-const runtimes = { work: agents.WorkRuntimeArn, conversation: agents.ConversationRuntimeArn };
+const runtimes = { work: agents.WorkRuntimeArn, conversation: agents.ConversationRuntimeArn, report: agents.ReportRuntimeArn };
 for (const [k, arn] of Object.entries(runtimes)) {
   // AWS CLI 2.38 は応答の workloadIdentityTemplateArn を落とすので、SDK で読む
   const r = await control.send(new GetAgentRuntimeCommand({ agentRuntimeId: arn.split('/').pop() }));
@@ -36,12 +36,12 @@ for (const [k, arn] of Object.entries(runtimes)) {
 }
 const registry = JSON.parse(aws('ssm', 'get-parameter', '--name', '/gekko15/idp/agents').Parameter.Value);
 const spiffe = Object.fromEntries(registry.agents.map((a) => [a.agent, a.spiffeId]));
-check('IdP の登録に、作業と会話の SPIFFE ID がある', !!spiffe.work && !!spiffe.conversation && registry.svidAudience === 'gekko15-idp', registry.agents.map((a) => a.spiffeId.replace(/^spiffe:\/\/[^/]+/, 'spiffe://…')));
+check('IdP の登録に、作業、会話、報告の SPIFFE ID がある', !!spiffe.work && !!spiffe.conversation && !!spiffe.report && registry.svidAudience === 'gekko15-idp', registry.agents.map((a) => a.spiffeId.replace(/^spiffe:\/\/[^/]+/, 'spiffe://…')));
 
 // 2. IAM のシミュレーター
 const param = (n) => `arn:aws:ssm:${REGION}:${account}:parameter${n}`;
 const decide = (roleArn, action, resource) => aws('iam', 'simulate-principal-policy', '--policy-source-arn', roleArn, '--action-names', action, '--resource-arns', resource).EvaluationResults[0].EvalDecision;
-for (const [k, roleArn] of [['work', agents.WorkRuntimeRoleArn], ['conversation', agents.ConversationRuntimeRoleArn]]) {
+for (const [k, roleArn] of [['work', agents.WorkRuntimeRoleArn], ['conversation', agents.ConversationRuntimeRoleArn], ['report', agents.ReportRuntimeRoleArn]]) {
   const denied = [
     ['ssm:GetParameter', param('/gekko15/github/writer/private-key')],
     ['ssm:GetParameter', param('/gekko15/github/merger/private-key')],
@@ -95,7 +95,7 @@ for (const [k, arn] of Object.entries(runtimes)) {
   const b = r.box;
   const leaked = b.denied.filter((d) => d.reached && !d.refusedByBox);
   check(`${k}: 箱の中から、許していない先に届かない`, leaked.length === 0, leaked.length ? leaked.map((d) => `${d.url} ${d.status}`) : `${b.denied.length} 件とも届かない`);
-  check(`${k}: 箱の中から、MCP サーバーには届く`, b.mcp.reached && b.mcp.status === 200 && b.mcp.body.includes('create_ticket'), { status: b.mcp.status, error: b.mcp.error });
+  check(`${k}: 箱の中から、MCP サーバーには届く`, b.mcp.reached && b.mcp.status === 200 && b.mcp.body.includes('put_plan_draft'), { status: b.mcp.status, error: b.mcp.error });
   check(`${k}: 箱の中に、資格情報の口の変数がない`, !b.credsEnvInBox.fullUri && !b.credsEnvInBox.tokenFile, b.credsEnvInBox);
   check(`${k}: 箱の中の推論のトークンは代用の文字列（sk-ant-oat01- で始まる）${realFp ? 'で、本物と指紋が違う' : ''}`,
     b.inferenceToken?.prefixOk && (!realFp || b.inferenceToken.sha256_16 !== realFp), { prefixOk: b.inferenceToken?.prefixOk, comparedWithReal: !!realFp });

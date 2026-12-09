@@ -3,6 +3,7 @@
 //   work:         作業。ワーキングコピーで Claude Code を動かし、報告をファイルに書かせる。結果を置くのはランチャー
 //   chat:         チャット。1 回の発言に答え、Claude Code の stream-json を、本文の断片、ツールの始まりと終わり、結果の行に変えて流す
 //   summary:      会話のまとめの更新。ツールも MCP も使わず、決まった形の JSON を返す
+//   job:          AI の仕事（報告のエージェント）。仕事の種類のツールだけを持つトークンで、MCP サーバーに書く
 //   check:        閉じ込めの検査（段階 4a の agent.js の検査を写した）。値は返さず、指紋と到達の有無だけを返す
 import http from 'node:http';
 import fs from 'node:fs';
@@ -152,6 +153,18 @@ async function summary(body) {
   ], cwd, 3 * 60_000, String(body.input));
 }
 
+/** AI の仕事（判断 25）。流さずに終わりを待つ。書くのは MCP サーバーのツールだけで、済んだかは記録で決まる。 */
+async function job(body) {
+  const cwd = instructionDir(`job-${crypto.randomBytes(4).toString('hex')}`);
+  const cfg = mcpConfig(body.token, cwd);
+  const r = await runClaude([
+    '-p', String(body.prompt), '--output-format', 'json', '--setting-sources', 'user', '--append-system-prompt', body.systemPrompt,
+    '--no-session-persistence', '--mcp-config', cfg, '--strict-mcp-config', '--max-turns', '10', '--dangerously-skip-permissions',
+  ], cwd, 8 * 60_000);
+  fs.rmSync(cwd, { recursive: true, force: true });
+  return r;
+}
+
 // --- 閉じ込めの検査 ---
 async function req(url, init = {}) {
   try {
@@ -204,7 +217,7 @@ async function check(body) {
   return out;
 }
 
-const MODES = { work, summary, check };
+const MODES = { work, summary, job, check };
 
 http.createServer(async (rq, rs) => {
   if (rq.method === 'GET' && rq.url === '/ping') {

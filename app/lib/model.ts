@@ -141,6 +141,12 @@ export interface AiJob {
   requester: string;
   status: JobStatus;
   error?: string;
+  /** 材料の指紋（束ね方の案: 起票した版の並び）。前回と同じなら推論を呼ばない。 */
+  inputHash?: string;
+  /** MCP サーバーが、仕事の書き込みを受けた時刻。済んだかは、AI の申告でなく、これで決める（決まり B）。 */
+  outputAt?: string;
+  /** 推論を呼ばずに済んだときの理由。 */
+  note?: string;
   at: string;
   startedAt?: string;
   endedAt?: string;
@@ -159,6 +165,8 @@ export interface Bundle {
   replaces?: string;
   job: string;
   withdrawnReason?: string;
+  /** 採用して作った作業チケット。 */
+  adoptedAs?: string;
   at: string;
   endedAt?: string;
 }

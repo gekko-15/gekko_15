@@ -1,7 +1,7 @@
 // MCP サーバーがツールを実行する前の確かめ（設計書 1 節、R-72、R-75、R-82）。
 // トークンは見出し x-gekko-token からだけ読む。Box のゲートウェイの経路では Authorization が外れるためである（事実 6-3）。
 import { jwtVerify, type JWTVerifyGetKey } from 'jose';
-import type { ApprovalRecord, GekkoClaims } from './idp.ts';
+import type { ApprovalRecord, GekkoClaims, JobFacts } from './idp.ts';
 import { assertNoInferenceToken } from './secret-guard.ts';
 
 export const TOKEN_HEADER = 'x-gekko-token';
@@ -10,14 +10,17 @@ export const TOKEN_HEADER = 'x-gekko-token';
  * ツールごとに要る scope と、何に結びつくか（R-109）。
  * boundToApproval: 引数の作業チケットと出発のコミットが、トークンと承認の記録の両方と一致すること。
  * boundToTicket: 引数のチケットが、トークンの場面のチケット（gekko_origin.ticket）と一致すること。
+ * job: AI の仕事のツール。トークンの仕事が記録で動いていて、種類が合い、引数のチケットが仕事の対象と一致すること（判断 25）。
  */
 export const TOOLS = {
-  propose_choices: { scope: 'card', boundToApproval: false, boundToTicket: false, writes: true },
-  draft_change: { scope: 'change:draft', boundToApproval: false, boundToTicket: false, writes: true },
-  update_draft: { scope: 'draft:edit', boundToApproval: false, boundToTicket: true, writes: true },
-  update_plan_draft: { scope: 'plan:edit', boundToApproval: false, boundToTicket: true, writes: true },
-  run_tests: { scope: 'work', boundToApproval: true, boundToTicket: false, writes: false },
-  put_result: { scope: 'work', boundToApproval: true, boundToTicket: false, writes: true },
+  propose_choices: { scope: 'card', boundToApproval: false, boundToTicket: false, job: false, writes: true },
+  draft_change: { scope: 'change:draft', boundToApproval: false, boundToTicket: false, job: false, writes: true },
+  update_draft: { scope: 'draft:edit', boundToApproval: false, boundToTicket: true, job: false, writes: true },
+  update_plan_draft: { scope: 'plan:edit', boundToApproval: false, boundToTicket: true, job: false, writes: true },
+  put_plan_draft: { scope: 'plan:write', boundToApproval: false, boundToTicket: false, job: 'plan', writes: true },
+  put_bundles: { scope: 'bundles:write', boundToApproval: false, boundToTicket: false, job: 'bundles', writes: true },
+  run_tests: { scope: 'work', boundToApproval: true, boundToTicket: false, job: false, writes: false },
+  put_result: { scope: 'work', boundToApproval: true, boundToTicket: false, job: false, writes: true },
 } as const;
 export type ToolName = keyof typeof TOOLS;
 
@@ -26,6 +29,7 @@ export interface McpAuthConfig {
   audience: string;
   jwks: JWTVerifyGetKey;
   getApproval(id: string): Promise<ApprovalRecord | undefined>;
+  getJob(id: string): Promise<JobFacts | undefined>;
 }
 
 export interface Caller {
@@ -57,6 +61,7 @@ const SPIFFE = /^spiffe:\/\//;
  * - AI のエージェントとして発行されていない（sub か act が SPIFFE ID でない）なら拒む。
  * - 作業のツールでは、引数の作業チケットと出発のコミットが、トークンと承認の記録の両方と一致しなければ拒む。
  * - チケットのチャットのツールでは、引数のチケットがトークンの場面のチケットと違えば拒む。
+ * - AI の仕事のツールでは、仕事が動いていないか、種類か対象が違えば拒む。
  * - 書き込むツールでは、推論のトークンの形の文字列を含む引数を拒む。
  */
 export async function authorize(
@@ -92,6 +97,13 @@ export async function authorize(
   }
   if (tool.boundToTicket && (!origin?.ticket || req.args.ticket !== origin.ticket)) {
     throw new McpRejected(403, 'チケットが、このチャットのチケットと違う');
+  }
+  if (tool.job) {
+    if (!origin?.job) throw new McpRejected(403, 'トークンに仕事の起点がない');
+    const job = await cfg.getJob(origin.job);
+    if (!job || job.status !== 'running') throw new McpRejected(403, '仕事が動いていない');
+    if (job.kind !== tool.job) throw new McpRejected(403, `仕事の種類（${job.kind}）では、このツールを使えない`);
+    if (job.target !== 'repo' && req.args.ticket !== job.target) throw new McpRejected(403, 'チケットが、仕事の対象と違う');
   }
   if (tool.writes) {
     try {

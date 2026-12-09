@@ -27,7 +27,13 @@ export const SCENE_SCOPES: Record<Scene, readonly string[]> = {
 export const ROLE_SCOPES: Record<AgentRole, readonly string[]> = {
   work: ['work'],
   conversation: [...new Set(Object.values(SCENE_SCOPES).flat())],
-  report: ['report:write'],
+  report: ['plan:write', 'bundles:write'],
+};
+
+/** AI の仕事の種類ごとの scope（判断 25）。報告のエージェントは、仕事の種類に合うツールでだけ書く。 */
+export const JOB_SCOPES: Record<string, readonly string[]> = {
+  plan: ['plan:write'],
+  bundles: ['bundles:write'],
 };
 
 /** 人間の役（Cognito のグループ）ごとの権限。会話の AI は、この権限と場面とロールの重なる部分で動く。 */
@@ -37,6 +43,15 @@ export const HUMAN_SCOPES: Record<string, readonly string[]> = {
   librarian: ['ticket:read', 'card'],
   auditor: ['ticket:read'],
 };
+
+/** IdP が仕事のトークンを出すのに読む、仕事の部分。 */
+export interface JobFacts {
+  id: string;
+  kind: string;
+  target: string;
+  requester: string;
+  status: string;
+}
 
 /** IdP が場面を確かめるのに読む、チケットの部分。 */
 export interface TicketFacts {
@@ -61,6 +76,8 @@ export interface GekkoOrigin {
   user: string;
   /** チャットの場面と、チケットのチャットならそのチケット。MCP サーバーは、書き込みの対象をこれと突き合わせる。 */
   scene?: Scene;
+  /** AI の仕事のトークンなら、その仕事の ID。依頼した人は user に入る。 */
+  job?: string;
   approval?: string;
   ticket?: string;
   start_commit?: string;
@@ -84,6 +101,8 @@ export interface IdpConfig {
   getApproval(id: string): Promise<ApprovalRecord | undefined>;
   /** チャットの場面を確かめるのに、チケットの記録を読む。 */
   getTicket(id: string): Promise<TicketFacts | undefined>;
+  /** 仕事のトークンを出すのに、仕事の記録を読む。 */
+  getJob(id: string): Promise<JobFacts | undefined>;
   /** MCP サーバーのオーディエンス。エージェントに出すトークンの宛先。 */
   mcpAudience: string;
   ttlSeconds?: number;
@@ -147,6 +166,23 @@ export async function issueWorkToken(cfg: IdpConfig, input: { svid: string; appr
     },
     cfg.mcpAudience,
   );
+}
+
+/**
+ * AI の仕事のトークンを出す（判断 25）。報告のエージェントが JWT-SVID と仕事の ID を出し、
+ * 仕事が記録にあって動いている状態のときだけ、システムとしてのトークンを出す。人間のトークンは交換しない。
+ * sub はエージェント。依頼した人、仕事、対象のチケットは gekko_origin に入れる。scope は仕事の種類で決まる。
+ */
+export async function issueJobToken(cfg: IdpConfig, input: { svid: string; jobId: string }): Promise<string> {
+  const agent = await verifySvid(cfg, input.svid);
+  if (agent.role !== 'report') throw new IdpRejected('報告のロールのエージェントでない');
+  const job = await cfg.getJob(input.jobId);
+  if (!job) throw new IdpRejected('仕事の記録がない');
+  if (job.status !== 'running') throw new IdpRejected(`仕事が動いていない（${job.status}）`);
+  const scope = (JOB_SCOPES[job.kind] ?? []).filter((s) => ROLE_SCOPES.report.includes(s));
+  if (!scope.length) throw new IdpRejected(`知らない仕事の種類: ${job.kind}`);
+  const origin: GekkoOrigin = { user: job.requester, job: job.id, ...(job.target !== 'repo' ? { ticket: job.target } : {}) };
+  return sign(cfg, { sub: agent.spiffeId, scope: scope.join(' '), gekko_origin: origin }, cfg.mcpAudience);
 }
 
 /** 場面とチケットの組が、話している人に許されるかを記録で確かめる。 */

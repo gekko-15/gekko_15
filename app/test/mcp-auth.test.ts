@@ -8,7 +8,7 @@ import { APPROVED, CONV_AGENT, fakeInferenceToken, makeIdp, MCP_AUD, WORK_AGENT 
 async function setup() {
   const other = { ...APPROVED, id: 'apv-2', ticket: 'W-2', startCommit: 'c'.repeat(40) };
   const t = await makeIdp([APPROVED, other]);
-  const mcp: McpAuthConfig = { issuer: t.cfg.issuer, audience: MCP_AUD, jwks: t.cfg.ownJwks, getApproval: t.cfg.getApproval };
+  const mcp: McpAuthConfig = { issuer: t.cfg.issuer, audience: MCP_AUD, jwks: t.cfg.ownJwks, getApproval: t.cfg.getApproval, getJob: t.cfg.getJob };
   const work = await issueWorkToken(t.cfg, { svid: await t.svid(WORK_AGENT), approvalId: APPROVED.id });
   const work2 = await issueWorkToken(t.cfg, { svid: await t.svid(WORK_AGENT), approvalId: other.id });
   const conv = await exchangeConversation(t.cfg, { subjectToken: await t.human('alice', ['developer']), actorToken: await t.svid(CONV_AGENT), scene: 'conversation' });

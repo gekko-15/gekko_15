@@ -7,7 +7,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3
 import type { JsonWebKey } from 'node:crypto';
 import { canonicalJson, sha256Hex } from './hash.ts';
 import type { ApprovalRecord } from './idp.ts';
-import type { AiJob, BuildIndex, Bundle, Choice, JobStatus, Series, SignatureIndex, Ticket } from './model.ts';
+import type { AiJob, BuildIndex, Bundle, Choice, JobKind, JobStatus, Series, SignatureIndex, Ticket } from './model.ts';
 import type { Summary } from './summary.ts';
 
 const env = (name: string) => {
@@ -352,8 +352,20 @@ export async function putSummary(user: string, c: Summary, expectVersion: number
   }
 }
 
-// --- AI の仕事（判断 25）。仕事の ID を種類、対象、きっかけから作り、条件つきの書き込みで 1 度だけ積む ---
-const jobKey = (id: string) => ({ pk: `JOB#${id}`, sk: 'META' });
+// --- AI の仕事（判断 25）。ID は「種類:対象:きっかけ」で、対象（チケットか repo）の下に置く。条件つきの書き込みで 1 度だけ積む ---
+const jobKey = (id: string) => ({ pk: `JOBS#${jobTarget(id)}`, sk: `JOB#${id}` });
+
+/** 仕事の ID を作る。対象は、チケットの ID か 'repo'。 */
+export function jobId(kind: JobKind, target: string, trigger: string): string {
+  if (!/^([A-Z]-\d+|repo)$/.test(target)) throw new Error(`仕事の対象でない: ${target}`);
+  if (!/^[a-z0-9-]+$/.test(trigger)) throw new Error(`仕事のきっかけの形でない: ${trigger}`);
+  return `${kind}:${target}:${trigger}`;
+}
+export const jobTarget = (id: string) => {
+  const t = id.split(':')[1];
+  if (!t || !/^([A-Z]-\d+|repo)$/.test(t)) throw new Error(`仕事の ID の形でない: ${id}`);
+  return t;
+};
 
 /** 仕事を積む。同じ ID がすでにあれば false を返し、積まない。 */
 export async function putJob(j: AiJob): Promise<boolean> {
@@ -373,8 +385,14 @@ export async function getJob(id: string): Promise<AiJob | undefined> {
   return j as AiJob;
 }
 
+/** 対象の仕事を、古い順に返す。 */
+export async function listJobs(target: string): Promise<AiJob[]> {
+  const r = await db().send(new QueryCommand({ TableName: T(), KeyConditionExpression: 'pk = :p', ExpressionAttributeValues: { ':p': `JOBS#${target}` }, ConsistentRead: true }));
+  return (r.Items ?? []).map(({ pk: _pk, sk: _sk, ...j }) => j as AiJob).sort((a, b) => a.at.localeCompare(b.at));
+}
+
 /** 仕事の状態を進める。今の状態が from でなければ false を返す（2 つ目の起動は動かない）。 */
-export async function moveJob(id: string, from: JobStatus, to: JobStatus, fields: Partial<Pick<AiJob, 'error' | 'startedAt' | 'endedAt'>> = {}): Promise<boolean> {
+export async function moveJob(id: string, from: JobStatus, to: JobStatus, fields: Partial<Pick<AiJob, 'error' | 'startedAt' | 'endedAt' | 'note' | 'inputHash'>> = {}): Promise<boolean> {
   const sets = Object.entries(fields).filter(([, v]) => v !== undefined);
   try {
     await db().send(new UpdateCommand({
@@ -391,11 +409,57 @@ export async function moveJob(id: string, from: JobStatus, to: JobStatus, fields
   }
 }
 
+/** 動いている仕事に、書き込みを受けた印を付ける（MCP サーバーが呼ぶ）。動いていなければ false。 */
+export async function markJobOutput(id: string, at: string): Promise<boolean> {
+  try {
+    await db().send(new UpdateCommand({
+      TableName: T(), Key: jobKey(id), UpdateExpression: 'SET outputAt = :at', ConditionExpression: '#s = :running',
+      ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':at': at, ':running': 'running' },
+    }));
+    return true;
+  } catch (e) {
+    if ((e as Error).name === 'ConditionalCheckFailedException') return false;
+    throw e;
+  }
+}
+
+/** 仕事の枠（束ね方の案は、リポジトリで同時に 1 つ）。取れなければ、今の仕事の ID を返す。古い枠（止まった仕事の残り）は上書きする。 */
+const SLOT_STALE_MS = 20 * 60_000;
+export async function claimJobSlot(name: string, id: string, now = Date.now()): Promise<{ ok: true } | { ok: false; holder: string }> {
+  try {
+    await db().send(new PutCommand({
+      TableName: T(), Item: { pk: 'JOBSLOT', sk: name, job: id, at: now },
+      ConditionExpression: 'attribute_not_exists(pk) OR #at < :stale', ExpressionAttributeNames: { '#at': 'at' }, ExpressionAttributeValues: { ':stale': now - SLOT_STALE_MS },
+    }));
+    return { ok: true };
+  } catch (e) {
+    if ((e as Error).name !== 'ConditionalCheckFailedException') throw e;
+    const r = await db().send(new GetCommand({ TableName: T(), Key: { pk: 'JOBSLOT', sk: name }, ConsistentRead: true }));
+    return { ok: false, holder: String(r.Item?.job ?? '') };
+  }
+}
+
+export async function releaseJobSlot(name: string, id: string): Promise<void> {
+  try {
+    await db().send(new DeleteCommand({ TableName: T(), Key: { pk: 'JOBSLOT', sk: name }, ConditionExpression: 'job = :id', ExpressionAttributeValues: { ':id': id } }));
+  } catch (e) {
+    if ((e as Error).name !== 'ConditionalCheckFailedException') throw e;
+  }
+}
+
 // --- 束ね方の案（判断 26）。取り下げても消さない ---
 const bundleKey = (id: string) => ({ pk: 'BUNDLES', sk: `B#${id}` });
 
 export async function putBundle(b: Bundle): Promise<void> {
   await db().send(new PutCommand({ TableName: T(), Item: { ...bundleKey(b.id), ...b } }));
+}
+
+export async function nextBundleId(): Promise<string> {
+  const r = await db().send(new UpdateCommand({
+    TableName: T(), Key: { pk: 'COUNTER', sk: 'BUNDLE' },
+    UpdateExpression: 'ADD n :one', ExpressionAttributeValues: { ':one': 1 }, ReturnValues: 'UPDATED_NEW',
+  }));
+  return `B-${r.Attributes!.n}`;
 }
 
 export async function listBundles(): Promise<Bundle[]> {

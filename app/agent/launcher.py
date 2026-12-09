@@ -10,6 +10,8 @@
                    1 回の発言に答える。箱の中の返事の断片を、generator で 1 件ずつ返し、SDK が SSE で流す（判断 27、事実 8-6）。
                    人間のトークンは、ここで止め、箱の中に入れない。
    - summary:      会話のまとめの更新（判断 24）。ツールも MCP も使わず、トークンも交換しない。
+   - job:          AI の仕事（判断 25。報告のエージェント）。JWT-SVID と仕事の ID を IdP に出し、システムとしてのトークンで動く。
+                   人間のトークンは受けない。済んだかは、仕事の Lambda が記録で決める。
    - check:        閉じ込めの検査。承認のない作業のトークンを IdP が拒むことも確かめる。
 トークンの値はログにも返り値にも出さない。出すのは主張（sub、act、scope）だけである。
 """
@@ -243,14 +245,17 @@ def stream_box(body, timeout=330):
                 yield json.loads(line)
 
 
+def section_instructions(role, header, name):
+    """指示のうち、共通の部分と、その名前の節だけを渡す。節は「## <見出し>: <名前>」で始まる。"""
+    parts = instructions(role).split(f"\n## {header}: ")
+    common, named = parts[0], {p.split("\n", 1)[0].strip(): f"## {header}: " + p for p in parts[1:]}
+    if name not in named:
+        raise ValueError(f"{header} {name} の指示がない")
+    return common.rstrip() + "\n\n" + named[name]
+
+
 def chat_instructions(scene):
-    """会話の指示のうち、共通の部分と、その場面の節だけを渡す。節は「## 場面: <名前>」で始まる。"""
-    text = instructions("conversation")
-    parts = text.split("\n## 場面: ")
-    common, scenes = parts[0], {p.split("\n", 1)[0].strip(): "## 場面: " + p for p in parts[1:]}
-    if scene not in scenes:
-        raise ValueError(f"場面 {scene} の指示がない")
-    return common.rstrip() + "\n\n" + scenes[scene]
+    return section_instructions("conversation", "場面", scene)
 
 
 def chat(p):
@@ -285,6 +290,19 @@ def summarize(p):
     return {"out": r["out"], "seconds": r.get("seconds")}
 
 
+# --- AI の仕事 ---
+def job(p):
+    # 指示を先に引く。節のない種類なら、トークンを取らずに終える
+    system_prompt = section_instructions("report", "仕事", str(p.get("kind", "")))
+    token = idp_token({"grant_type": "urn:gekko:grant:job", "svid": svid(), "job_id": str(p.get("jobId", ""))})
+    summary = token_summary(token)
+    log("仕事を始めた", job=p.get("jobId"), token=summary)
+    r = call_box({"mode": "job", "prompt": str(p.get("prompt", "")), "token": token,
+                  "systemPrompt": system_prompt}, timeout=560)
+    log("仕事の AI が終わった", job=p.get("jobId"), **{k: r.get(k) for k in ("exitCode", "killedByTimeout", "turns", "subtype", "isError", "seconds", "error")})
+    return {"turns": r.get("turns"), "isError": r.get("isError"), "subtype": r.get("subtype"), "error": r.get("error"), "token": summary}
+
+
 # --- 閉じ込めの検査 ---
 def check(p):
     out = {"role": ROLE}
@@ -309,7 +327,7 @@ def check(p):
 @app.entrypoint
 def handler(payload, context):
     mode = payload.get("mode")
-    allowed = {"work": {"work", "check"}, "conversation": {"chat", "summary", "check"}}.get(ROLE, set())
+    allowed = {"work": {"work", "check"}, "conversation": {"chat", "summary", "check"}, "report": {"job", "check"}}.get(ROLE, set())
     if mode not in allowed:
         return {"error": f"この Runtime（{ROLE}）は mode {mode} を受けない"}
     try:
@@ -319,6 +337,8 @@ def handler(payload, context):
             return chat(payload)
         if mode == "summary":
             return summarize(payload)
+        if mode == "job":
+            return job(payload)
         return check(payload)
     except IdpError as e:
         log("IdP が拒んだ", mode=mode, reason=str(e))

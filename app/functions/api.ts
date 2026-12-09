@@ -4,22 +4,29 @@
 // このロールは、流れの再開もタスクトークンの読み取りもできない。
 //   GET  /api/me                      利用者、役、登録した署名の passkey
 //   GET  /api/tickets                 チケットの一覧と、それぞれの「あなたの番」
-//   GET  /api/tickets/{id}            チケットと、署名、ビルド、MCP サーバーへの呼び出し、チケットのチャットの記録
+//   GET  /api/tickets/{id}            チケットと、署名、ビルド、MCP サーバーへの呼び出し、チケットのチャット、AI の仕事の記録
 //   POST /api/tickets                 マージかリリースのチケットを下書きで作る（文書はシステムが組み立てる）。
 //                                     変更チケットは会話の AI が下書きし、作業チケットは束ね方を決めると作る（決まり A）
 //   POST /api/tickets/{id}/checks     下書きの作業チケットの、計画の確かめに答える（R-18）
 //   PUT  /api/tickets/{id}            下書きのリリースチケットの「失敗時に戻せる」に答える（決まり F）
 //   GET  /api/tickets/{id}/result     作業チケットの差分と報告（記録のバケットから読む）
 //   GET  /api/tickets/{id}/diff       マージとリリースのチケットの差分（GitHub の公開の API から読む）
+//   POST /api/work                    一覧で選んだ変更チケットを、作業チケットに束ねる（計画の仕事を積む。判断 26）
+//   GET  /api/bundles                 束ね方の案と、案の仕事
+//   POST /api/bundles/request         束ね方の案の仕事を頼む（4c は頼みの道だけ。動いている間は断る）
+//   POST /api/bundles/{id}/adopt      案を採用して、作業チケットに束ねる
+//   POST /api/tickets/{id}/planjob    失敗した計画の下書きの仕事を、頼み直す
 //   GET  /api/conversation            自分の全体の会話（発言と返事の直近 50 件）と、会話のまとめ
 //   POST /api/conversation/wrong      まとめの行を「違う」とする（R-11、R-12）。次のターンでまとめを必ず更新する
 //   POST /api/conversation/dismiss    まとめの「確かめ直す」の行を外す（R-12）
 //   POST /api/passkeys/options        署名の passkey の登録を始める
 //   POST /api/passkeys                署名の passkey を登録する
 import {
-  convTopic, getObjectText, getSeries, getSummary, getTicket, listBuilds, listCalls, listMessages, listPasskeys, listSignatures, listTickets,
-  nextTicketId, putChallenge, putPasskey, putSeries, putSummary, putTicket, takeChallenge, ticketTopic,
+  convTopic, getObjectText, getSeries, getSummary, getTicket, listBuilds, listBundles, listCalls, listJobs, listMessages, listPasskeys, listSignatures, listTickets,
+  nextTicketId, putBundle, putChallenge, putPasskey, putSeries, putSummary, putTicket, takeChallenge, ticketTopic,
 } from '../lib/store.ts';
+import { bundleIntoWork } from '../lib/bundle-work.ts';
+import { enqueuePlanJob, JobRefused, requestBundlesJob } from '../lib/jobs.ts';
 import { blank, dismissRecheck, markWrong } from '../lib/summary.ts';
 import { assertNoInferenceToken } from '../lib/secret-guard.ts';
 import { publicGet } from '../lib/github.ts';
@@ -74,14 +81,45 @@ async function route(event: HttpEvent): Promise<HttpResult> {
     }
     throw new HttpError(400, 'ここで作れるのはマージとリリースのチケット。変更と作業のチケットは、会話の AI が下書きする');
   }
+  if (method === 'POST' && path === '/work') {
+    need(groups, ['developer']);
+    const b = bodyOf(event);
+    return json(201, await bundleIntoWork({ user, changeIds: b.changeIds, title: b.title }));
+  }
+  if (method === 'GET' && path === '/bundles') {
+    const [bundles, jobs] = await Promise.all([listBundles(), listJobs('repo')]);
+    return json(200, { bundles: bundles.sort((a, b) => (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || b.at.localeCompare(a.at)), jobs: jobs.slice(-5), at: nowIso() });
+  }
+  if (method === 'POST' && path === '/bundles/request') {
+    need(groups, ['developer']);
+    return json(202, (await requestBundlesJob(user)).job);
+  }
+  const adopt = path.match(/^\/bundles\/(B-\d+)\/adopt$/);
+  if (adopt && method === 'POST') {
+    need(groups, ['developer']);
+    const b = (await listBundles()).find((x) => x.id === adopt[1]);
+    if (!b || b.status !== 'active') throw new HttpError(409, `案 ${adopt[1]} は出ていない`);
+    const work = await bundleIntoWork({ user, changeIds: b.changeIds, title: bodyOf(event).title });
+    await putBundle({ ...b, status: 'adopted', adoptedAs: work.id, withdrawnReason: undefined, endedAt: nowIso() });
+    return json(201, work);
+  }
   const m = path.match(/^\/tickets\/([A-Z]-\d+)(\/[a-z]+)?$/);
   const id = m?.[1] ?? '';
   const sub = m?.[2] ?? '';
   if (m && !sub && method === 'GET') {
     const t = await getTicket(id);
     if (!t) throw new HttpError(404, `チケット ${id} がない`);
-    const [signatures, builds, calls, chat] = await Promise.all([listSignatures(t.id), listBuilds(t.id), listCalls(t.id), listMessages(ticketTopic(t.id))]);
-    return json(200, { ticket: { ...t, yourTurn: yourTurn(t, user, groups) }, signatures, builds, calls, chat, at: nowIso() });
+    const [signatures, builds, calls, chat, jobs] = await Promise.all([listSignatures(t.id), listBuilds(t.id), listCalls(t.id), listMessages(ticketTopic(t.id)), listJobs(t.id)]);
+    return json(200, { ticket: { ...t, yourTurn: yourTurn(t, user, groups) }, signatures, builds, calls, chat, jobs, at: nowIso() });
+  }
+  if (m && sub === '/planjob' && method === 'POST') {
+    const t = await getTicket<WorkTicket>(id);
+    if (!t || t.type !== 'work') throw new HttpError(404, `作業チケット ${id} がない`);
+    if (t.createdBy !== user || !groups.includes('developer')) throw new HttpError(403, '頼み直せるのは、作業チケットを持つ開発者');
+    if (t.state !== 'draft' || t.content.plan) throw new HttpError(409, '計画の下書きを頼み直せるのは、提出の前で計画がないときだけ');
+    const jobs = await listJobs(t.id);
+    if (jobs.some((j) => j.status === 'requested' || j.status === 'running')) throw new HttpError(409, '計画の下書きの仕事が動いている');
+    return json(202, (await enqueuePlanJob(t.id, user, true)).job);
   }
   if (m && sub === '/checks' && method === 'POST') {
     const t = await getTicket<WorkTicket>(id);
@@ -182,6 +220,7 @@ export async function handler(event: HttpEvent): Promise<HttpResult> {
     if (e instanceof HttpError) return json(e.status, { error: e.message });
     if ((e as Error).name === 'InferenceTokenRejected') return json(400, { error: (e as Error).message });
     if (e instanceof PlanRejected) return json(400, { error: e.message });
+    if (e instanceof JobRefused) return json(e.status, { error: e.message });
     if ((e as Error).name === 'ConditionalCheckFailedException') return json(409, { error: 'ほかの操作で状態が変わった。取り直す' });
     throw e;
   }

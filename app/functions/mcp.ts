@@ -2,11 +2,16 @@
 // 状態を持たない streamable HTTP の受け口で、JSON-RPC の initialize、tools/list、tools/call に答える。
 // tools/call は、lib/mcp-auth.ts で x-gekko-token のトークンを確かめてから実行し、受けたトークンの中身を記録に残す。
 // 会話の AI のツールは、場面（トークンの scope と gekko_origin）で分ける（R-109）。起票は人の署名だけで、ここにはない（判断 28）。
+// 報告のエージェントのツール（put_plan_draft、put_bundles）は、動いている AI の仕事のトークンでだけ書ける（判断 25）。
 import { createRemoteJWKSet, decodeJwt } from 'jose';
 import { authorize, McpRejected, TOKEN_HEADER, type Caller, type McpAuthConfig } from '../lib/mcp-auth.ts';
-import { appendCard, convTopic, getApproval, getMessage, getTicket, listTickets, nextTicketId, putBuildIndex, putCallRecord, putRecord, putTicket, ticketTopic } from '../lib/store.ts';
+import {
+  appendCard, convTopic, getApproval, getJob, getMessage, getTicket, listBundles, listTickets, markJobOutput, nextBundleId, nextTicketId, putBuildIndex, putBundle,
+  putCallRecord, putRecord, putTicket, ticketTopic,
+} from '../lib/store.ts';
 import { readResult, startRunner, waitBuild } from '../lib/builds.ts';
-import { checkOptions, checkPlan, PlanRejected } from '../lib/plan.ts';
+import { checkDraft, checkOptions, checkPlan, PlanRejected } from '../lib/plan.ts';
+import { checkBundles } from '../lib/bundles.ts';
 import { openChanges } from '../lib/tickets.ts';
 import { contentHash } from '../lib/hash.ts';
 import { nowIso, type ChangeContent, type ChangeTicket, type Choice, type WorkTicket } from '../lib/model.ts';
@@ -17,6 +22,14 @@ const cfg: McpAuthConfig = {
   audience: process.env.MCP_AUDIENCE!,
   jwks: createRemoteJWKSet(new URL(`${process.env.IDP_ISSUER}/jwks`)),
   getApproval,
+  getJob: async (id) => {
+    try {
+      const j = await getJob(id);
+      return j && { id: j.id, kind: j.kind, target: j.target, requester: j.requester, status: j.status };
+    } catch {
+      return undefined;
+    }
+  },
 };
 
 const CHOICES = {
@@ -58,6 +71,32 @@ const TOOL_DEFS = [
     name: 'update_plan_draft',
     description: 'このチャットの作業チケットの、提出の前の計画を書き直す。plan は決まった節（purpose、goal、done、cutoff {maxTurns, deadlineMinutes}、steps）と notes の全体を渡す。人が確かめで答えた節は書き換えられない。打ち切りは、ターン 60 回、期限 60 分まで。',
     inputSchema: { type: 'object', properties: { ticket: { type: 'string' }, plan: { type: 'object', properties: PLAN_PROPS } }, required: ['ticket', 'plan'] },
+  },
+  {
+    name: 'put_plan_draft',
+    description: 'AI の仕事（計画の下書き）で、作業チケットの計画と確かめの問いを置く。1 度だけ書ける。plan は決まった節（purpose、goal、done、cutoff {maxTurns, deadlineMinutes}、steps）と notes。打ち切りはターン 60 回、期限 60 分まで。checks は開発者に確かめてもらう 2〜4 問で、各問は 1 つの節（section）を指し、選択肢ごとに、選んだときにその節に入れる値（value）を持つ。推奨の選択肢の value は、plan のその節と同じにする。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ticket: { type: 'string' }, plan: { type: 'object', properties: PLAN_PROPS },
+        checks: {
+          type: 'array', minItems: 2, maxItems: 4,
+          items: { type: 'object', properties: { section: { type: 'string', enum: ['purpose', 'goal', 'done', 'cutoff', 'steps'] }, question: { type: 'string' }, options: { ...CHOICES, items: { ...CHOICES.items, properties: { ...CHOICES.items.properties, value: {} }, required: ['label', 'reason', 'value'] } } }, required: ['section', 'question', 'options'] },
+        },
+      },
+      required: ['ticket', 'plan', 'checks'],
+    },
+  },
+  {
+    name: 'put_bundles',
+    description: 'AI の仕事（束ね方の案）で、案を足すか、直すか、取り下げる。add の各案は、観点（viewpoint）、ほかの案との違い（difference）、起票した未着手の変更チケットの組（changeIds、1〜5 件）、理由（reason）を持つ。前の案を直すときは replaces にその案の ID を入れる（前の案は取り下げになる）。withdraw は取り下げる案の ID と理由。書いた後に出ている案は 5 つまで。変えることがなければ、呼ばずに終える。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        add: { type: 'array', items: { type: 'object', properties: { viewpoint: { type: 'string' }, difference: { type: 'string' }, changeIds: { type: 'array', items: { type: 'string' } }, reason: { type: 'string' }, replaces: { type: 'string' } }, required: ['viewpoint', 'difference', 'changeIds', 'reason'] } },
+        withdraw: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id', 'reason'] } },
+      },
+    },
   },
   {
     name: 'run_tests',
@@ -169,6 +208,53 @@ async function updatePlanDraft(caller: Caller, args: any): Promise<Done> {
   return { out: text(JSON.stringify({ id: t.id, updated: true })), ticketId: t.id };
 }
 
+/** AI の仕事: 作業チケットの計画の下書きを置く（判断 25、R-17、R-18）。提出の前で、計画がまだないときだけ書ける。 */
+async function putPlanDraft(caller: Caller, args: any): Promise<Done> {
+  const t = await getTicket<WorkTicket>(String(args.ticket));
+  if (!t || t.type !== 'work') throw new McpRejected(404, `作業チケット ${args.ticket} がない`);
+  if (t.state !== 'draft') throw new McpRejected(409, '計画を置けるのは、提出の前だけ');
+  if (t.content.plan) throw new McpRejected(409, '計画の下書きは置いてある（直すのは、開発者とのチャット）');
+  let draft;
+  try {
+    draft = checkDraft(args.plan, args.checks);
+  } catch (e) {
+    if (e instanceof PlanRejected) throw new McpRejected(400, e.message);
+    throw e;
+  }
+  const at = nowIso();
+  t.content = { ...t.content, plan: draft.plan, checks: draft.checks };
+  t.updatedAt = at;
+  await putTicket(t, 'draft');
+  await markJobOutput(caller.origin.job!, at);
+  return { out: text(JSON.stringify({ id: t.id, plan: true, checks: draft.checks.length })), ticketId: t.id };
+}
+
+/** AI の仕事: 束ね方の案を足す、直す、取り下げる（判断 26、R-96〜R-100）。 */
+async function putBundles(caller: Caller, args: any): Promise<Done> {
+  const [bundles, tickets] = await Promise.all([listBundles(), listTickets()]);
+  const open = new Set(openChanges(tickets).map((c) => c.id));
+  let r;
+  try {
+    r = checkBundles(bundles, open, { add: args.add, withdraw: args.withdraw });
+  } catch (e) {
+    if (e instanceof PlanRejected) throw new McpRejected(400, e.message);
+    throw e;
+  }
+  const at = nowIso();
+  const job = caller.origin.job!;
+  const byId = new Map(bundles.map((b) => [b.id, b]));
+  for (const w of r.withdraw) await putBundle({ ...byId.get(w.id)!, status: 'withdrawn', withdrawnReason: w.reason, endedAt: at });
+  const added: string[] = [];
+  for (const b of r.add) {
+    const id = await nextBundleId();
+    if (b.replaces) await putBundle({ ...byId.get(b.replaces)!, status: 'withdrawn', withdrawnReason: `直した案 ${id} に置き換えた`, endedAt: at });
+    await putBundle({ id, ...b, status: 'active', job, at });
+    added.push(id);
+  }
+  await markJobOutput(job, at);
+  return { out: text(JSON.stringify({ added, withdrawn: r.withdraw.map((w) => w.id) })), ticketId: 'BUNDLES' };
+}
+
 async function workTicket(id: string): Promise<WorkTicket> {
   const t = await getTicket<WorkTicket>(id);
   if (!t || t.type !== 'work') throw new McpRejected(404, `作業チケット ${id} がない`);
@@ -200,11 +286,12 @@ async function putResult(caller: Caller, args: any): Promise<Done> {
 
 const TOOLS: Record<string, (c: Caller, a: any) => Promise<Done>> = {
   propose_choices: proposeChoices, draft_change: draftChange, update_draft: updateDraft, update_plan_draft: updatePlanDraft,
+  put_plan_draft: putPlanDraft, put_bundles: putBundles,
   run_tests: (_c, a) => runTests(a), put_result: putResult,
 };
 
 /** 呼び出しの記録の置き場所。作ったチケットはその下、会話のカードは CONV の下、それ以外は引数のチケットの下。 */
-const callKey = (name: string, args: any) => String(args?.ticket ?? (name === 'propose_choices' ? 'CONV' : 'NEW'));
+const callKey = (name: string, args: any) => String(args?.ticket ?? (name === 'propose_choices' ? 'CONV' : name === 'put_bundles' ? 'BUNDLES' : 'NEW'));
 
 async function callTool(event: HttpEvent, name: string, args: any) {
   const at = nowIso();

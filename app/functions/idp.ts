@@ -2,13 +2,14 @@
 //   GET  /idp/jwks   公開鍵（MCP サーバーと先のサービスが、トークンを確かめるのに使う）
 //   POST /idp/token  トークンを出す。grant_type で 3 つに分ける
 //     urn:gekko:grant:work                                   JWT-SVID と承認の ID → 作業のトークン
+//     urn:gekko:grant:job                                    JWT-SVID と仕事の ID → AI の仕事のトークン（報告のエージェント）
 //     urn:ietf:params:oauth:grant-type:token-exchange（actor あり）  人間のトークンと JWT-SVID と場面（gekko_scene、gekko_ticket）→ 会話の AI のトークン
 //     urn:ietf:params:oauth:grant-type:token-exchange（audience あり）gekko のトークン → 先のサービス宛てのトークン
 // 署名の鍵は SSM の SecureString にあり、このロールだけが読める。エージェントの登録は、エージェントの配備が SSM に書く（R-78）。
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { createLocalJWKSet, createRemoteJWKSet, importJWK, type CryptoKey, type JWK } from 'jose';
-import { exchangeConversation, exchangeDownstream, issueWorkToken, IdpRejected, type AgentRegistration, type IdpConfig } from '../lib/idp.ts';
-import { getApproval, getTicket } from '../lib/store.ts';
+import { exchangeConversation, exchangeDownstream, issueJobToken, issueWorkToken, IdpRejected, type AgentRegistration, type IdpConfig } from '../lib/idp.ts';
+import { getApproval, getJob, getTicket } from '../lib/store.ts';
 import { bodyOf, json, type HttpEvent, type HttpResult } from '../lib/http.ts';
 
 const ssm = new SSMClient({});
@@ -53,6 +54,14 @@ async function load(): Promise<typeof cached & {}> {
       const t = await getTicket(id);
       return t && { type: t.type, state: t.state, createdBy: t.createdBy };
     },
+    getJob: async (id) => {
+      try {
+        const j = await getJob(id);
+        return j && { id: j.id, kind: j.kind, target: j.target, requester: j.requester, status: j.status };
+      } catch {
+        return undefined; // 形の違う ID
+      }
+    },
     mcpAudience: process.env.MCP_AUDIENCE!,
     ttlSeconds: TTL,
   };
@@ -77,6 +86,8 @@ export async function handler(event: HttpEvent): Promise<HttpResult> {
     let token: string;
     if (b.grant_type === 'urn:gekko:grant:work') {
       token = await issueWorkToken(cfg, { svid: String(b.svid ?? ''), approvalId: String(b.approval_id ?? '') });
+    } else if (b.grant_type === 'urn:gekko:grant:job') {
+      token = await issueJobToken(cfg, { svid: String(b.svid ?? ''), jobId: String(b.job_id ?? '') });
     } else if (b.grant_type === EXCHANGE && b.actor_token) {
       token = await exchangeConversation(cfg, { subjectToken: String(b.subject_token ?? ''), actorToken: String(b.actor_token), scene: String(b.gekko_scene ?? ''), ticket: b.gekko_ticket ? String(b.gekko_ticket) : undefined });
     } else if (b.grant_type === EXCHANGE && b.audience) {

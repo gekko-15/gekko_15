@@ -1,5 +1,6 @@
-// gekko のエージェント（段階 4b-5）。イメージ、Box のゲートウェイと 2 つの対象、資源のポリシー、
-// 身元のプロバイダーとテンプレート、Runtime 2 つ（作業、会話）、IdP と流れが読む登録を作る。
+// gekko のエージェント（段階 4b-5、4c-1c）。イメージ、Box のゲートウェイと 2 つの対象、資源のポリシー、
+// 身元のプロバイダーとテンプレート、Runtime 3 つ（作業、会話、報告）、IdP と流れが読む登録を作る。
+// 報告の Runtime は、AI の仕事（判断 25）を受け持つ。イメージは同じで、ランチャーの mode を job にする。
 // 推論のトークンは、持ち主が scripts/put-inference-token.mjs で AgentCore Identity の API キーとして先に置く（月 0.4 ドルの秘密）。
 // イメージの保管庫は既定の暗号化にし、KMS のキーを作らない（計画の 7 節、4b の決めたこと）。
 import path from 'node:path';
@@ -24,7 +25,8 @@ const ROOT = path.join(HERE, '..');
 export const INFERENCE_CREDENTIAL = 'gekko15-anthropic';
 /** IdP が JWT-SVID に求める aud。実行ロールは、この aud の JWT-SVID だけを取れる。 */
 export const SVID_AUDIENCE = 'gekko15-idp';
-const RUNTIMES = { work: 'gekko15_work', conversation: 'gekko15_conversation' } as const;
+const RUNTIMES = { work: 'gekko15_work', conversation: 'gekko15_conversation', report: 'gekko15_report' } as const;
+const ROLE_IDS: Record<keyof typeof RUNTIMES, string> = { work: 'WorkRuntimeRole', conversation: 'ConversationRuntimeRole', report: 'ReportRuntimeRole' };
 const GATEWAY_NAME = 'gekko15-box-egress';
 
 export class AgentsStack extends Stack {
@@ -130,9 +132,9 @@ export class AgentsStack extends Stack {
       },
     });
 
-    // --- 実行ロール（作業と会話で分ける）。GitHub App の鍵と IdP の鍵は、明示の Deny で読めなくする（R-81） ---
+    // --- 実行ロール（作業、会話、報告で分ける）。GitHub App の鍵と IdP の鍵は、明示の Deny で読めなくする（R-81） ---
     const executionRole = (key: keyof typeof RUNTIMES) => {
-      const role = new iam.Role(this, `${key === 'work' ? 'Work' : 'Conversation'}RuntimeRole`, {
+      const role = new iam.Role(this, ROLE_IDS[key], {
         description: `Execution role of the gekko15 ${key} agent runtime`,
         maxSessionDuration: Duration.hours(8),
         assumedBy: new iam.ServicePrincipal('bedrock-agentcore.amazonaws.com', {
@@ -166,11 +168,12 @@ export class AgentsStack extends Stack {
     };
     const workRole = executionRole('work');
     const conversationRole = executionRole('conversation');
+    const reportRole = executionRole('report');
     // 作業のランチャーは、bundle を読む（ワーキングコピーを箱の外で作る）
     workRole.addToPolicy(new iam.PolicyStatement({ actions: ['s3:GetObject'], resources: [Fn.join('', ['arn:aws:s3:::', artifactBucket, '/bundles/*'])] }));
 
-    // ゲートウェイを通れるのは、2 つの実行ロールの、gekko15_ で始まる Runtime のセッションだけ
-    const roles = [workRole.roleArn, conversationRole.roleArn];
+    // ゲートウェイを通れるのは、3 つの実行ロールの、gekko15_ で始まる Runtime のセッションだけ
+    const roles = [workRole.roleArn, conversationRole.roleArn, reportRole.roleArn];
     new CfnResource(this, 'GatewayPolicy', {
       type: 'AWS::BedrockAgentCore::ResourcePolicy',
       properties: {
@@ -217,11 +220,12 @@ export class AgentsStack extends Stack {
         Runtimes: Stack.of(this).toJsonString([
           { name: RUNTIMES.work, roleArn: workRole.roleArn, env: env('work'), description: 'gekko15 work agent: works on an approved work ticket in a box' },
           { name: RUNTIMES.conversation, roleArn: conversationRole.roleArn, env: env('conversation'), description: 'gekko15 conversation agent: files change tickets on behalf of a person' },
+          { name: RUNTIMES.report, roleArn: reportRole.roleArn, env: env('report'), description: 'gekko15 report agent: runs AI jobs (plan drafts, bundle proposals) as the system' },
         ]),
       },
     });
     // ロールのポリシーとゲートウェイがそろってから、Runtime を作る
-    runtimes.node.addDependency(workRole, conversationRole, mcpTarget, inferenceTarget);
+    runtimes.node.addDependency(workRole, conversationRole, reportRole, mcpTarget, inferenceTarget);
 
     // --- 登録（IdP が JWT-SVID を確かめ、流れが作業の Runtime を呼ぶのに使う） ---
     new ssm.StringParameter(this, 'AgentsParam', {
@@ -232,16 +236,20 @@ export class AgentsStack extends Stack {
         agents: [
           { spiffeId: runtimes.getAttString('workSpiffeId'), agent: 'work', role: 'work' },
           { spiffeId: runtimes.getAttString('conversationSpiffeId'), agent: 'conversation', role: 'conversation' },
+          { spiffeId: runtimes.getAttString('reportSpiffeId'), agent: 'report', role: 'report' },
         ],
       }),
     });
     new ssm.StringParameter(this, 'WorkRuntimeParam', { parameterName: PARAMS.workRuntime, stringValue: runtimes.getAttString('workArn') });
     new ssm.StringParameter(this, 'ConversationRuntimeParam', { parameterName: PARAMS.conversationRuntime, stringValue: runtimes.getAttString('conversationArn') });
+    new ssm.StringParameter(this, 'ReportRuntimeParam', { parameterName: PARAMS.reportRuntime, stringValue: runtimes.getAttString('reportArn') });
 
     new CfnOutput(this, 'WorkRuntimeArn', { value: runtimes.getAttString('workArn') });
     new CfnOutput(this, 'ConversationRuntimeArn', { value: runtimes.getAttString('conversationArn') });
     new CfnOutput(this, 'WorkRuntimeRoleArn', { value: workRole.roleArn });
     new CfnOutput(this, 'ConversationRuntimeRoleArn', { value: conversationRole.roleArn });
+    new CfnOutput(this, 'ReportRuntimeArn', { value: runtimes.getAttString('reportArn') });
+    new CfnOutput(this, 'ReportRuntimeRoleArn', { value: reportRole.roleArn });
     new CfnOutput(this, 'ImageUri', { value: image.getAttString('ImageUri') });
   }
 }

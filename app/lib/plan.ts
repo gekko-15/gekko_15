@@ -88,6 +88,17 @@ export function checkChecks(v: unknown): PlanCheck[] {
   });
 }
 
+/** 計画の下書きと確かめの組を確かめる。推奨の選択肢の値は、計画のその節と同じでなければならない（推奨を選べば計画が変わらない）。 */
+export function checkDraft(planIn: unknown, checksIn: unknown): { plan: WorkPlan; checks: PlanCheck[] } {
+  const plan = checkPlan(planIn);
+  const checks = checkChecks(checksIn);
+  for (const [i, c] of checks.entries()) {
+    const rec = c.options.find((o) => o.recommended)!;
+    if (JSON.stringify(rec.value) !== JSON.stringify(plan[c.section])) throw new PlanRejected(`確かめ ${i + 1} の推奨の値が、計画の ${SECTION_LABEL[c.section]} と違う`);
+  }
+  return { plan, checks };
+}
+
 /** 確かめに答える。選んだ選択肢の値で節を書き換え、答えを残す。答え直しは受けない。 */
 export function answerCheck(plan: WorkPlan, checks: PlanCheck[], index: number, option: number, by: string, at: string): { plan: WorkPlan; checks: PlanCheck[] } {
   const c = checks[index];

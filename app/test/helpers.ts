@@ -1,7 +1,7 @@
 // 単体の試験の道具。AWS と GitHub を呼ばず、passkey、JWT-SVID、人間のトークンを試験の中で作った鍵で模す。
 import { createHash, generateKeyPairSync, randomBytes, sign as signData, type JsonWebKey } from 'node:crypto';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWTPayload } from 'jose';
-import type { ApprovalRecord, IdpConfig, TicketFacts } from '../lib/idp.ts';
+import type { ApprovalRecord, IdpConfig, JobFacts, TicketFacts } from '../lib/idp.ts';
 import type { Assertion } from '../lib/signature.ts';
 
 export const RP_ID = 'gekko.example';
@@ -51,6 +51,7 @@ export async function makeIssuer(iss: string, alg: 'RS256' | 'ES256', kid: strin
 export const TRUST = 'spiffe://example.aws.internal';
 export const WORK_AGENT = `${TRUST}/bedrock-agentcore/runtime/gekko15_work`;
 export const CONV_AGENT = `${TRUST}/bedrock-agentcore/runtime/gekko15_conversation`;
+export const REPORT_AGENT = `${TRUST}/bedrock-agentcore/runtime/gekko15_report`;
 export const SVID_AUD = 'gekko15-idp';
 export const MCP_AUD = 'gekko15-mcp';
 export const COGNITO_CLIENT = 'test-client';
@@ -63,7 +64,17 @@ export const TICKETS: Record<string, TicketFacts> = {
   'W-2': { type: 'work', state: 'submitted', createdBy: 'alice' },
 };
 
+/** 仕事の記録（W-1 の計画は動いている、W-2 の計画は済んだ、全体の束ね方の案は動いている）。試験の中で状態を書き換えてよい。 */
+export function makeJobs(): Record<string, JobFacts> {
+  return {
+    'plan:W-1:work-drafted': { id: 'plan:W-1:work-drafted', kind: 'plan', target: 'W-1', requester: 'alice', status: 'running' },
+    'plan:W-2:work-drafted': { id: 'plan:W-2:work-drafted', kind: 'plan', target: 'W-2', requester: 'alice', status: 'done' },
+    'bundles:repo:requested-1': { id: 'bundles:repo:requested-1', kind: 'bundles', target: 'repo', requester: 'alice', status: 'running' },
+  };
+}
+
 export async function makeIdp(approvals: ApprovalRecord[] = []) {
+  const jobs = makeJobs();
   const sts = await makeIssuer('https://sts.example', 'RS256', 'sts-1');
   const cognito = await makeIssuer('https://cognito.example/pool', 'RS256', 'cog-1');
   const gekko = await makeIssuer('https://idp.gekko.example', 'ES256', 'gekko-1');
@@ -77,15 +88,17 @@ export async function makeIdp(approvals: ApprovalRecord[] = []) {
     registry: [
       { spiffeId: WORK_AGENT, agent: 'work', role: 'work' },
       { spiffeId: CONV_AGENT, agent: 'conversation', role: 'conversation' },
+      { spiffeId: REPORT_AGENT, agent: 'report', role: 'report' },
     ],
     getApproval: async (id) => approvals.find((a) => a.id === id),
     getTicket: async (id) => TICKETS[id],
+    getJob: async (id) => jobs[id],
     mcpAudience: MCP_AUD,
   };
   const svid = (sub: string, opts?: { aud?: string; expIn?: number; iss?: string }) => sts.mint({ sub }, { aud: SVID_AUD, ...opts });
   const human = (username: string, groups: string[], extra: JWTPayload = {}) =>
     cognito.mint({ sub: `uuid-${username}`, username, 'cognito:groups': groups, token_use: 'access', client_id: COGNITO_CLIENT, ...extra });
-  return { cfg, sts, cognito, gekko, svid, human };
+  return { cfg, sts, cognito, gekko, svid, human, jobs };
 }
 
 export const APPROVED: ApprovalRecord = {

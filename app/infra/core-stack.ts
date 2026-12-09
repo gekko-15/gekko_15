@@ -44,6 +44,7 @@ export const PARAMS = {
   agents: '/gekko15/idp/agents',
   workRuntime: '/gekko15/agents/work/runtime-arn',
   conversationRuntime: '/gekko15/agents/conversation/runtime-arn',
+  reportRuntime: '/gekko15/agents/report/runtime-arn',
   loginClients: '/gekko15/login/clients',
 };
 export const MCP_AUDIENCE = 'gekko15-mcp';
@@ -264,12 +265,22 @@ export class CoreStack extends Stack {
     table.grantReadWriteData(sigFn);
     waits.grantReadWriteData(sigFn);
     records.grantPut(sigFn);
+    // 仕事の Lambda（AI の仕事。判断 25）。積んだ部品が非同期で起こし、再試行しない。報告の Runtime を呼び、期限（8 分）を過ぎたら止める
+    const jobFn = fn('Job', 'functions/job.ts', 'handler', { ...pipelineEnv, REPORT_RUNTIME_PARAM: PARAMS.reportRuntime }, Duration.minutes(12), true);
+    jobFn.configureAsyncInvoke({ retryAttempts: 0, maxEventAge: Duration.minutes(10) });
+    table.grantReadWriteData(jobFn);
+    records.grantRead(jobFn, 'documents/*');
+    jobFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter'], resources: [this.param(PARAMS.reportRuntime)] }));
+    jobFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession'], resources: [`arn:aws:bedrock-agentcore:${region}:${account}:runtime/gekko15_report-*`] }));
+
     // チャットの Lambda（関数 URL で応答を流す。判断 27）。人間のトークンはコードで確かめる（lib/cognito-auth.ts）。
     // 流している間と、その後のまとめの更新の間、動き続ける。再試行は起きない（同期の呼び出し）
     const chatFn = fn('Chat', 'functions/chat.ts', 'handler', {
       CONVERSATION_RUNTIME_PARAM: PARAMS.conversationRuntime, COGNITO_ISSUER: cognitoIssuer, PASSKEY_CLIENT_ID: passkeyClient.userPoolClientId, REPO: props.repo,
+      JOB_FUNCTION: jobFn.functionName,
     }, Duration.minutes(8), true);
     table.grantReadWriteData(chatFn);
+    jobFn.grantInvoke(chatFn); // カードで束ねると、計画の仕事を積む
     chatFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter'], resources: [this.param(PARAMS.conversationRuntime)] }));
     // 資源の * は、Runtime のエンドポイントの ARN（runtime/<id>/runtime-endpoint/DEFAULT）も含む。サービスは両方で認可する
     chatFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [`arn:aws:bedrock-agentcore:${region}:${account}:runtime/gekko15_conversation-*`] }));
@@ -286,7 +297,8 @@ export class CoreStack extends Stack {
       pool.addTrigger(op, loginFn);
     }
 
-    const apiFn = fn('AppApi', 'functions/api.ts', 'handler', { ...pipelineEnv, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, PASSKEY_CLIENT_ID: passkeyClient.userPoolClientId, USER_POOL_ID: pool.userPoolId });
+    const apiFn = fn('AppApi', 'functions/api.ts', 'handler', { ...pipelineEnv, RP_ID: cdn.distributionDomainName, APP_ORIGIN: appOrigin, PASSKEY_CLIENT_ID: passkeyClient.userPoolClientId, USER_POOL_ID: pool.userPoolId, JOB_FUNCTION: jobFn.functionName });
+    jobFn.grantInvoke(apiFn); // 束ねたとき、案を頼んだとき、頼み直したときに仕事を積む
     // 初めの passkey の登録の後に、本人のパスワードを誰も知らない値に変える（R-95。functions/api.ts）
     apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:AdminSetUserPassword'], resources: [pool.userPoolArn] }));
     table.grantReadWriteData(apiFn);
