@@ -45,6 +45,7 @@ npm run typecheck # 型の検査
 | `scripts/check-human.mjs` | 人間のトークンで MCP サーバーを呼べず、JWT-SVID の代わりにも使えない。画面の alice のトークンを貼る |
 | `scripts/check-web.mjs` | 画面と `config.json`、アプリの API とチャットのトークンなしの拒否と CORS、ログインの入口、トークンの端点がコードの交換を許すこと、passkey でのログインのトリガー |
 | `scripts/check-agents.mjs` | Runtime 3 つ（作業、会話、報告）と身元のテンプレート、実行ロールの拒否、箱の閉じ込め、会話の AI のトークンの交換と返事の SSE。画面の alice のトークンを貼る |
+| `scripts/check-chat.mjs` | チャットの返事が、箱の中から関数 URL の受け手まで断片を溜めずに届くか。途中で接続を切っても、返事が記録に置かれるか（U19）。画面の alice のトークンを貼る |
 | `scripts/audit.ts` | 動いているバージョンから、リリース、マージ、作業、変更チケットの起票まで辿り、署名とハッシュを確かめ直す。`--tamper-index` は、メモリーの中だけで索引を 1 つ書き換え、食い違いを見つけることを見せる |
 
 手元の AWS CLI（2.38）は、Runtime の身元のテンプレートの項目を応答から落とす。Runtime の状態は SDK で読む（[事実 7-3](../docs/knowledge/findings/7-3.md)）。

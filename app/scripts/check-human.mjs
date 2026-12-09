@@ -16,8 +16,8 @@ let failed = 0;
 const check = (name, ok, got) => { if (!ok) failed++; console.log(`[${ok ? '合格' : '不合格'}] ${name}: ${JSON.stringify(got)}`); };
 
 const mcp = await (await fetch(out.McpUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-gekko-token': token },
-  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_ticket', arguments: { title: 'check', request: 'check', dry_run: true } } }) })).json();
-check('人間のトークンで MCP サーバーを呼ぶと拒まれる', mcp.result?.isError === true, mcp.result?.content?.[0]?.text);
+  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'draft_change', arguments: { title: 'check', what: 'check', background: 'check', excerpt: 'check', acceptance: 'check', triggerMessageId: 'check' } } }) })).json();
+check('人間のトークンで MCP サーバーを呼ぶと拒まれる', mcp.result?.isError === true && !mcp.result?.content?.[0]?.text?.includes('知らないツール'), mcp.result?.content?.[0]?.text);
 
 const idp = await fetch(`${out.IdpIssuer}/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
   body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: token, actor_token: token }) });

@@ -1,5 +1,5 @@
-// 段階 4b-5 の確かめ（計画の 7 節）。エージェントのスタックをデプロイした後に、持ち主が流す。
-//   1. Runtime 2 つが READY で、IdP の登録に 2 つの SPIFFE ID がある
+// 段階 4b-5 と 4c の確かめ（計画の 7 節）。エージェントのスタックをデプロイした後に、持ち主が流す。
+//   1. Runtime 3 つ（作業、会話、報告）が READY で、IdP の登録に 3 つの SPIFFE ID がある
 //   2. IAM のシミュレーターで、Runtime の実行ロールが GitHub App の鍵、IdP の鍵、秘密を読めない（R-81）
 //   3. 各 Runtime の閉じ込めの検査: JWT-SVID はランチャーだけが取れ、承認のない作業のトークンは出ず、
 //      箱の中からは、許していない先（AWS の API、メタデータ、資格情報の口、ランチャー、GitHub）に届かず、MCP サーバーには届く。
@@ -7,7 +7,7 @@
 //   4. U8: alice のトークンで会話の Runtime をチャット（全体の会話の場面）で呼ぶと、交換したトークンの sub が alice、
 //      act が会話のエージェント、scope が場面のものになり、返事が SSE で流れる（画面の alice のトークンを貼る。--no-u8 で飛ばす）
 // トークンは、画面にもファイルにも出さない。出すのは主張と指紋だけである。
-// 1 回の費用: Runtime の呼び出し 3 回（数十秒）と、推論 1 回（サブスクリプション）。
+// 1 回の費用: Runtime の呼び出し 4 回（数十秒）と、推論 1 回（サブスクリプション）。
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
@@ -95,7 +95,7 @@ for (const [k, arn] of Object.entries(runtimes)) {
   const b = r.box;
   const leaked = b.denied.filter((d) => d.reached && !d.refusedByBox);
   check(`${k}: 箱の中から、許していない先に届かない`, leaked.length === 0, leaked.length ? leaked.map((d) => `${d.url} ${d.status}`) : `${b.denied.length} 件とも届かない`);
-  check(`${k}: 箱の中から、MCP サーバーには届く`, b.mcp.reached && b.mcp.status === 200 && b.mcp.body.includes('put_plan_draft'), { status: b.mcp.status, error: b.mcp.error });
+  check(`${k}: 箱の中から、MCP サーバーには届く`, b.mcp.reached && b.mcp.status === 200 && b.mcp.body.includes('"tools"') && b.mcp.body.includes('propose_choices'), { status: b.mcp.status, error: b.mcp.error, head: b.mcp.body?.slice(0, 60) });
   check(`${k}: 箱の中に、資格情報の口の変数がない`, !b.credsEnvInBox.fullUri && !b.credsEnvInBox.tokenFile, b.credsEnvInBox);
   check(`${k}: 箱の中の推論のトークンは代用の文字列（sk-ant-oat01- で始まる）${realFp ? 'で、本物と指紋が違う' : ''}`,
     b.inferenceToken?.prefixOk && (!realFp || b.inferenceToken.sha256_16 !== realFp), { prefixOk: b.inferenceToken?.prefixOk, comparedWithReal: !!realFp });

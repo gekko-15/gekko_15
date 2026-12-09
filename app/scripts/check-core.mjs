@@ -26,8 +26,11 @@ const mcp = async (headers, method, params) => {
   return r.json();
 };
 const list = await mcp({}, 'tools/list');
-check('MCP サーバーがツールを 3 つ返す', list.result?.tools?.length === 3, list.result?.tools?.map((t) => t.name));
-const call = { name: 'create_ticket', arguments: { title: 'check', request: 'check', dry_run: true } };
+const TOOLS = ['propose_choices', 'draft_change', 'update_draft', 'update_plan_draft', 'put_plan_draft', 'put_bundles', 'run_tests', 'put_result'];
+const toolNames = list.result?.tools?.map((t) => t.name) ?? [];
+check('MCP サーバーが今のツールを返し、起票のツールがない（判断 28）', toolNames.length === TOOLS.length && TOOLS.every((n) => toolNames.includes(n)), toolNames);
+// 拒否は、あるツールで確かめる。知らないツールの拒否では、トークンの確かめまで届かない
+const call = { name: 'draft_change', arguments: { title: 'check', what: 'check', background: 'check', excerpt: 'check', acceptance: 'check', triggerMessageId: 'check' } };
 const forged = (() => {
   // 形は gekko のトークンと同じだが、gekko の IdP の鍵で署名していない
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -38,7 +41,8 @@ const forged = (() => {
 })();
 for (const [name, headers] of [['トークンなし', {}], ['Authorization だけ', { authorization: `Bearer ${forged}` }], ['gekko の IdP でない署名', { 'x-gekko-token': forged }]]) {
   const r = await mcp(headers, 'tools/call', call);
-  check(`MCP サーバーが拒む（${name}）`, r.result?.isError === true, r.result?.content?.[0]?.text);
+  const text = r.result?.content?.[0]?.text ?? '';
+  check(`MCP サーバーが拒む（${name}）`, r.result?.isError === true && !text.includes('知らないツール'), text);
 }
 
 // 3. IAM のシミュレーター
