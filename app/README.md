@@ -94,12 +94,14 @@ AI の振る舞いは、`LOCAL_AI=claude node local/server.ts` で起こした�
 3. その人は「画面を使う」の 1 から、passkey を登録し直す。
 
 ## 片付ける
-この手順は、まだ流していない。消す前に、対象を一覧で確かめる。
+消す前に、対象を一覧で確かめる。各段の後に、消えたことを確かめてから次へ進む。
 
 1. `npx cdk destroy Gekko15Agents`: Runtime、身元のテンプレートとプロバイダー、ゲートウェイ、イメージを消す。
 2. `node scripts/put-inference-token.mjs --delete`: 推論のトークンの資格情報と、その秘密を消す。claude.ai でトークンも無効にする。
-3. `npx cdk destroy Gekko15Core`: 中核のスタックを消す。記録のバケットは Object Lock のため残る。保持（1 日）が過ぎてから、ガバナンスを外す権限で中身とバケットを消す。
-4. スタックの外にあるものを消す: GitHub App の鍵の SSM のパラメーター（`/gekko15/github/`）と、Runtime が作ったロググループ（`/aws/bedrock-agentcore/runtimes/gekko15_`）。
+3. `npx cdk destroy Gekko15Core`: 中核のスタックを消す。記録のバケットは Object Lock のため残る。
+4. 見本のアプリのスタックを消す: `sample-api`、`sample-api-artifacts`（先にバケットを空にする）、`gekko15-sample-api-test` の順。
+5. スタックの外にあるものを消す: GitHub App の鍵の SSM のパラメーター（`/gekko15/github/`）と、名前に gekko か sample を含むロググループ。Runtime が作ったもの（`/aws/bedrock-agentcore/runtimes/gekko15_`）のほか、スタックを消した後に残るものがある。
+6. 記録のバケットを、保持（1 日）が過ぎてから消す。急ぐときは、ガバナンスを外す権限で中身を消す。記録は戻せない。
 
 ## 試験の文字列の約束
 推論のトークンの形の試験の文字列は、コードに完全な形で書かず、`test/helpers.ts` の `fakeInferenceToken()` で実行時に組み立てる。アカウント ID の形の数字も書かない。
